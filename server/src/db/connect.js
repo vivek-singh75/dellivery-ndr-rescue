@@ -14,9 +14,9 @@ const connectDB = async () => {
 
   try {
     await mongoose.connect(uri, {
-      serverSelectionTimeoutMS: 10000,
+      serverSelectionTimeoutMS: 20000,
     });
-    // console.log("[DB] Connected");
+    console.log("[DB] Connected");
   } catch (error) {
     console.error("[DB] Connection error:", error.message);
     throw error;
