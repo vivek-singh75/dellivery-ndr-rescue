@@ -897,5 +897,152 @@ router.post("/customer/conversations/:id/messages", asyncRoute(async (req, res) 
 
 }));
 
+// ================= CUSTOMER SIMULATOR =================
+
+router.get("/simulator/inbox", asyncRoute(async (req, res) => {
+
+    // Only available in sandbox demonstration mode.
+
+    if (process.env.ENABLE_CUSTOMER_SIMULATOR !== "true") {
+
+        return res.status(404).json({
+
+            message: "Customer simulator disabled"
+
+        });
+
+    }
+
+
+    const token = req.headers.authorization
+        ?.replace(/^Bearer\s+/i, "");
+
+
+    const secret = process.env.SIMULATOR_ACCESS_TOKEN;
+
+
+    if (!secret || !safeEqual(token, secret)) {
+
+        return res.status(401).json({
+
+            message: "Invalid simulator access token"
+
+        });
+
+    }
+
+
+    const apiKey = getApiKey();
+
+
+    const conversations = await Conversation.find({
+
+        tenantId: getTenantId(apiKey),
+
+        "metrics.firstContactAt": {
+
+            $ne: null
+
+        }
+
+    }).sort({
+
+        updatedAt: -1
+
+    }).limit(100);
+
+
+    const ids = conversations.map(item => item._id);
+
+
+    const messages = await Message.find({
+
+        conversationId: {
+
+            $in: ids
+
+        },
+
+        sender: {
+
+            $in: ["agent", "human_ops"]
+
+        }
+
+    }).sort({
+
+        createdAt: -1,
+
+        _id: -1
+
+    });
+
+
+    const latestMessages = new Map();
+
+
+    for (const message of messages) {
+
+        const id = String(message.conversationId);
+
+
+        if (!latestMessages.has(id)) {
+
+            latestMessages.set(id, message);
+
+        }
+
+    }
+
+
+    const inbox = [];
+
+
+    for (const conversation of conversations) {
+
+        const id = String(conversation._id);
+
+        const message = latestMessages.get(id);
+
+
+        if (!message) {
+
+            continue;
+
+        }
+
+
+        inbox.push({
+
+            id,
+
+            awb: conversation.awb,
+
+            brand: conversation.brand,
+
+            language: conversation.language,
+
+            status: formatStatus(conversation.status),
+
+            text: message.text,
+
+            receivedAt: message.createdAt,
+
+            customerToken: createCustomerToken(id)
+
+        });
+
+    }
+
+
+    res.json({
+
+        conversations: inbox
+
+    });
+
+}));
+
 
 export default router;
+
