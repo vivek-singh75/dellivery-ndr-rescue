@@ -1,0 +1,463 @@
+import {
+
+    safeScheduleReattempt,
+    safeUpdateAddress,
+    safeSwitchToPrepaid,
+    safeConfirmRto,
+    safeOptOut
+
+} from "../services/tmsWriteService.js";
+
+
+import {
+
+    getConversationById,
+    updateConversation,
+    addTimelineEvent
+
+} from "../services/conversationService.js";
+
+
+// ==================== ACTION EXECUTOR ====================
+
+export async function executeApprovedAction({
+
+    conversationId,
+    approvedAction,
+    apiKey
+
+}) {
+
+    // STEP 1: Find conversation
+
+    const conversation = await getConversationById(
+
+        conversationId,
+        apiKey
+
+    );
+
+
+    if (!conversation) {
+
+        throw new Error("Conversation not found");
+
+    }
+
+
+    // STEP 2: Verify approved action
+
+    const pendingAction = conversation.pendingAction;
+
+    if (
+
+        !pendingAction ||
+        !approvedAction ||
+        pendingAction.operationId !== approvedAction.operationId ||
+        conversation.status !== "EXECUTING"
+
+    ) {
+
+        throw new Error("No valid approved action");
+
+    }
+
+
+    // Use stored action instead of trusting incoming payload
+
+    const { operationId, intent, payload = {} } = pendingAction;
+
+    const awb = conversation.awb;
+
+
+    if (
+
+        (conversation.humanTakeover || conversation.optOut) &&
+        intent !== "OPT_OUT"
+
+    ) {
+
+        throw new Error("AI action is not allowed");
+
+    }
+
+
+    // Suppress further outreach immediately for STOP
+
+    if (intent === "OPT_OUT") {
+
+        await updateConversation(
+
+            conversationId,
+            apiKey,
+
+            { optOut: true }
+
+        );
+
+    }
+
+
+    // STEP 3: Record attempt
+
+    await addTimelineEvent({
+
+        conversationId,
+        apiKey,
+
+        type: "TMS_WRITEBACK_ATTEMPT",
+
+        safePayload: {
+            operationId,
+            intent
+        }
+
+    });
+
+
+    let result;
+
+    let outcome;
+
+    let finalStatus = "RESOLVED";
+
+
+    // STEP 4: Execute correct TMS function
+
+    switch (intent) {
+
+
+        // ==================== REATTEMPT ====================
+
+        case "REATTEMPT":
+
+            result = await safeScheduleReattempt({
+
+                operationId,
+                awb,
+                apiKey,
+
+                date: payload.date,
+
+                slot: payload.slot,
+
+                note: payload.note || "Customer requested reattempt"
+
+            });
+
+
+            outcome = {
+
+                type: "RESCHEDULE_SLOT",
+
+                date: payload.date,
+
+                slot: payload.slot,
+
+                dayOffset: payload.dayOffset,
+
+                confirmedByCustomer: true
+
+            };
+
+            break;
+
+
+        // ==================== ADDRESS UPDATE ====================
+
+        case "ADDRESS_UPDATE":
+
+            result = await safeUpdateAddress({
+
+                operationId,
+                awb,
+                apiKey,
+
+                line1: payload.line1,
+
+                landmark: payload.landmark,
+
+                city: payload.city,
+
+                pincode: payload.pincode
+
+            });
+
+
+            outcome = {
+
+                type: "ADDRESS_UPDATE",
+
+                line1: payload.line1,
+
+                landmark: payload.landmark,
+
+                city: payload.city,
+
+                pincode: payload.pincode,
+
+                pincodeServiceable: true,
+
+                confirmedByCustomer: true
+
+            };
+
+            break;
+
+
+        // ==================== PREPAID ====================
+
+        case "PREPAID":
+
+            result = await safeSwitchToPrepaid({
+
+                operationId,
+                awb,
+                apiKey
+
+            });
+
+
+            outcome = {
+
+                type: "SWITCH_PREPAID",
+
+                confirmedByCustomer: true
+
+            };
+
+            break;
+
+
+        // ==================== RTO ====================
+
+        case "RTO":
+
+            result = await safeConfirmRto({
+
+                operationId,
+                awb,
+                apiKey,
+
+                reason: payload.reason || "Customer refused delivery"
+
+            });
+
+
+            outcome = {
+
+                type: "RTO_CONFIRMED",
+
+                confirmedByCustomer: true
+
+            };
+
+            finalStatus = "RTO";
+
+            break;
+
+
+        // ==================== OPT OUT ====================
+
+        case "OPT_OUT":
+
+            result = await safeOptOut({
+
+                operationId,
+                awb,
+                apiKey
+
+            });
+
+
+            outcome = {
+
+                type: "OPT_OUT",
+
+                confirmedByCustomer: true
+
+            };
+
+            finalStatus = "OPTED_OUT";
+
+            break;
+
+
+        default:
+
+            throw new Error(`Unsupported action: ${intent}`);
+
+    }
+
+
+    // STEP 5: Handle unsuccessful or uncertain operation
+
+    if (
+
+        !result.success ||
+        result.status !== "COMPLETED"
+
+    ) {
+
+        const failed = result.status === "FAILED";
+
+
+        await updateConversation(
+
+            conversationId,
+            apiKey,
+
+            {
+
+                status: failed
+                    ? "HUMAN_HANDOFF"
+                    : "EXECUTING",
+
+                writeBackStatus: failed
+                    ? "FAILED"
+                    : "PENDING"
+
+            }
+
+        );
+
+
+        await addTimelineEvent({
+
+            conversationId,
+            apiKey,
+
+            type: "TMS_ERROR",
+
+            safePayload: {
+
+                operationId,
+
+                intent,
+
+                status: result.status,
+
+                statusCode: result.statusCode
+
+            }
+
+        });
+
+
+        return {
+
+            success: false,
+
+            status: result.status,
+
+            intent: intent
+
+        };
+
+    }
+
+
+    // STEP 6: Successful write-back
+
+    const metrics = conversation.metrics?.toObject
+        ? conversation.metrics.toObject()
+        : conversation.metrics || {};
+
+
+    await updateConversation(
+
+        conversationId,
+        apiKey,
+
+        {
+
+            status: finalStatus,
+
+            outcome: outcome,
+
+            writeBackStatus: "SYNCED",
+
+            optOut: intent === "OPT_OUT",
+
+            pendingAction: null,
+
+            activeIntent: null,
+
+            collectedData: {},
+
+            confirmationAttempts: 0,
+
+            nextReminderAt: null,
+
+            metrics: {
+
+                ...metrics,
+
+                resolvedAt: new Date()
+
+            }
+
+        }
+
+    );
+
+
+    // STEP 7: Save success event
+
+    await addTimelineEvent({
+
+        conversationId,
+        apiKey,
+
+        type: "TMS_WRITEBACK_SUCCESS",
+
+        safePayload: {
+
+            operationId,
+
+            intent,
+
+            duplicate: result.duplicate || false
+
+        }
+
+    });
+
+
+    await addTimelineEvent({
+
+        conversationId,
+        apiKey,
+
+        type: "CONVERSATION_RESOLVED",
+
+        safePayload: {
+
+            status: finalStatus,
+
+            outcome: outcome.type
+
+        }
+
+    });
+
+
+    // STEP 8: Return final result
+
+    return {
+
+        success: true,
+
+        status: finalStatus,
+
+        intent: intent,
+
+        duplicate: result.duplicate || false,
+
+        outcome: outcome,
+
+        data: result.data
+
+    };
+
+}

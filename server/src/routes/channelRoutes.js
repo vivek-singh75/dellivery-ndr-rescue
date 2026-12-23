@@ -1,0 +1,901 @@
+import express from "express";
+import crypto from "node:crypto";
+
+import Conversation from "../models/Conversation.js";
+import Message from "../models/Message.js";
+import TimelineEvent from "../models/TimelineEvent.js";
+
+import {
+    getTenantId,
+    getConversationById,
+    updateConversation,
+    saveMessage,
+    addTimelineEvent
+} from "../services/conversationService.js";
+
+import {
+    processCustomerMessage,
+    withLock,
+    sanitizeMessage
+} from "../services/conversationOrchestrator.js";
+
+
+const router = express.Router();
+
+
+// ==================== CONFIG ====================
+
+function getApiKey() {
+
+    const apiKey = process.env.TMS_API_KEY;
+
+    if (!apiKey) {
+        throw new Error("TMS API key missing");
+    }
+
+    return apiKey;
+
+}
+
+
+// ==================== OPS AUTH ====================
+
+function safeEqual(a, b) {
+
+    const first = Buffer.from(a || "");
+
+    const second = Buffer.from(b || "");
+
+    return first.length === second.length &&
+        crypto.timingSafeEqual(first, second);
+
+}
+
+
+function isOpsAuthorized(req) {
+
+    const token = req.headers.authorization
+        ?.replace(/^Bearer\s+/i, "");
+
+    return Boolean(process.env.OPS_ACCESS_TOKEN) &&
+
+        safeEqual(token, process.env.OPS_ACCESS_TOKEN);
+
+}
+
+
+function requireOps(req, res, next) {
+
+    if (!isOpsAuthorized(req)) {
+
+        return res.status(401).json({
+
+            message: "Unauthorized operator"
+
+        });
+
+    }
+
+    next();
+
+}
+
+
+router.use("/ops", requireOps);
+
+
+// ==================== CUSTOMER ACCESS TOKEN ====================
+
+// Every customer can access only their own conversation.
+
+function signCustomerLink(value) {
+
+    const secret = process.env.CUSTOMER_LINK_SECRET;
+
+    if (!secret) {
+
+        throw new Error("Customer link secret is missing");
+
+    }
+
+    return crypto
+        .createHmac("sha256", secret)
+        .update(value)
+        .digest("hex");
+
+}
+
+
+function createCustomerToken(id) {
+
+    const expiry = Date.now() + 3 * 24 * 60 * 60 * 1000;
+
+    const value = `${id}.${expiry}`;
+
+    return `${value}.${signCustomerLink(value)}`;
+
+}
+
+
+function getCustomerId(req) {
+
+    // Authorized operator preview
+
+    if (
+        isOpsAuthorized(req) &&
+        /^[a-f0-9]{24}$/i.test(req.params.id)
+    ) {
+
+        return req.params.id;
+
+    }
+
+
+    const [id, expiry, signature] = req.params.id.split(".");
+
+
+    if (
+
+        !id ||
+        !/^[a-f0-9]{24}$/i.test(id) ||
+        !Number.isFinite(Number(expiry)) ||
+        Date.now() >= Number(expiry) ||
+        !signature
+
+    ) {
+
+        return null;
+
+    }
+
+
+    const expected = signCustomerLink(`${id}.${expiry}`);
+
+
+    return safeEqual(signature, expected)
+
+        ? id
+
+        : null;
+
+}
+
+
+// ==================== HELPER FUNCTIONS ====================
+
+function isClosed(conversation) {
+
+    return conversation.optOut || [
+
+        "RESOLVED",
+
+        "RTO",
+
+        "OPTED_OUT",
+
+        "CLOSED",
+
+        "CLOSED_ABUSE"
+
+    ].includes(conversation.status);
+
+}
+
+
+function formatStatus(status) {
+
+    if (status === "HUMAN_TAKEOVER") {
+
+        return "HUMAN_HANDOFF";
+
+    }
+
+    if (status === "CLOSED_ABUSE") {
+
+        return "CLOSED";
+
+    }
+
+    if (status === "REMINDER_SENT") {
+
+        return "ACTIVE";
+
+    }
+
+    return status;
+
+}
+
+
+function formatConversation(conversation, messages, timeline) {
+
+    return {
+
+        id: String(conversation._id),
+
+        awb: conversation.awb,
+
+        brand: conversation.brand,
+
+        customer: "Customer",
+
+        reasonCode: conversation.failureReason,
+
+        language: conversation.language,
+
+        status: formatStatus(conversation.status),
+
+        owner: conversation.humanTakeover
+            ? "human"
+            : "ai",
+
+        amount: conversation.tmsSnapshot?.cod_amount,
+
+        paymentMode: conversation.tmsSnapshot?.payment_mode,
+
+        attempt: conversation.tmsSnapshot?.attempt_no,
+
+        contacted: Boolean(
+            conversation.metrics?.firstContactAt
+        ),
+
+        resolvedAt: conversation.metrics?.resolvedAt,
+
+        createdAt: conversation.createdAt,
+
+        updatedAt: conversation.updatedAt,
+
+        messages: messages.map(message => ({
+
+            id: String(message._id),
+
+            role: message.sender === "human_ops"
+                ? "operator"
+                : message.sender,
+
+            text: message.text,
+
+            createdAt: message.createdAt
+
+        })),
+
+        timeline: timeline.map(event => ({
+
+            id: String(event._id),
+
+            type: event.type,
+
+            text: event.type.replaceAll("_", " "),
+
+            createdAt: event.createdAt
+
+        }))
+
+    };
+
+}
+
+
+async function getDetails(conversation, isOperator = false) {
+
+    const messages = await Message.find({
+
+        conversationId: conversation._id
+
+    }).sort({ createdAt: 1 });
+
+
+    const timeline = isOperator
+
+        ? await TimelineEvent.find({
+
+            conversationId: conversation._id
+
+        }).sort({ createdAt: 1 })
+
+        : [];
+
+
+    const result = formatConversation(
+
+        conversation,
+        messages,
+        timeline
+
+    );
+
+
+    if (isOperator) {
+
+        result.customerToken = createCustomerToken(
+            conversation._id
+        );
+
+    } else {
+
+        delete result.timeline;
+
+    }
+
+
+    return result;
+
+}
+
+
+// Handles async route errors.
+
+function asyncRoute(handler) {
+
+    return (req, res, next) => {
+
+        Promise.resolve(handler(req, res, next))
+            .catch(next);
+
+    };
+
+}
+
+
+// ==================== OPS: GET ALL CONVERSATIONS ====================
+
+router.get("/ops/conversations", asyncRoute(async (req, res) => {
+
+    const apiKey = getApiKey();
+
+    const conversations = await Conversation.find({
+
+        tenantId: getTenantId(apiKey)
+
+    }).sort({ updatedAt: -1 });
+
+
+    const ids = conversations.map(c => c._id);
+
+
+    const [messages, timeline] = await Promise.all([
+
+        Message.find({
+
+            conversationId: { $in: ids }
+
+        }).sort({ createdAt: 1 }),
+
+        TimelineEvent.find({
+
+            conversationId: { $in: ids }
+
+        }).sort({ createdAt: 1 })
+
+    ]);
+
+
+    const result = conversations.map(conversation => {
+
+        const id = String(conversation._id);
+
+
+        const data = formatConversation(
+
+            conversation,
+
+            messages.filter(
+                m => String(m.conversationId) === id
+            ),
+
+            timeline.filter(
+                e => String(e.conversationId) === id
+            )
+
+        );
+
+
+        data.customerToken = createCustomerToken(id);
+
+        return data;
+
+    });
+
+
+    res.json(result);
+
+}));
+
+
+// ==================== OPS: METRICS ====================
+
+router.get("/ops/metrics", asyncRoute(async (req, res) => {
+
+    const conversations = await Conversation.find({
+
+        tenantId: getTenantId(getApiKey())
+
+    });
+
+
+    const contacted = conversations.filter(
+
+        c => c.metrics?.firstContactAt
+
+    ).length;
+
+
+    const resolved = conversations.filter(
+
+        c => ["RESOLVED", "RTO"].includes(c.status)
+
+    ).length;
+
+
+    const rescued = conversations.filter(
+
+        c => c.status === "RESOLVED"
+
+    ).length;
+
+
+    const resolutionTimes = conversations
+
+        .filter(c =>
+
+            ["RESOLVED", "RTO"].includes(c.status) &&
+
+            c.metrics?.resolvedAt &&
+
+            c.metrics?.firstContactAt
+
+        )
+
+        .map(c => (
+
+            new Date(c.metrics.resolvedAt) -
+
+            new Date(c.metrics.firstContactAt)
+
+        ) / 60000)
+
+        .filter(time => time >= 0)
+
+        .sort((a, b) => a - b);
+
+
+    const length = resolutionTimes.length;
+
+
+    const medianResolutionMinutes = length
+
+        ? (
+
+            resolutionTimes[Math.floor((length - 1) / 2)] +
+
+            resolutionTimes[Math.floor(length / 2)]
+
+        ) / 2
+
+        : null;
+
+
+    res.json({
+
+        contacted,
+
+        resolved,
+
+        rescued,
+
+        rescuedPercentage: contacted
+
+            ? Number((rescued / contacted * 100).toFixed(2))
+
+            : 0,
+
+        medianResolutionMinutes
+
+    });
+
+}));
+
+
+// ==================== OPS: CONVERSATION DETAILS ====================
+
+router.get("/ops/conversations/:id", asyncRoute(async (req, res) => {
+
+    const conversation = await getConversationById(
+
+        req.params.id,
+        getApiKey()
+
+    );
+
+
+    if (!conversation) {
+
+        return res.status(404).json({
+
+            message: "Conversation not found"
+
+        });
+
+    }
+
+
+    res.json(await getDetails(conversation, true));
+
+}));
+
+
+// ==================== OPS: HUMAN TAKEOVER / RESUME ====================
+
+async function changeOwner(req, res, owner) {
+
+    const apiKey = getApiKey();
+
+    const conversation = await getConversationById(
+
+        req.params.id,
+        apiKey
+
+    );
+
+
+    if (!conversation) {
+
+        return res.status(404).json({
+
+            message: "Conversation not found"
+
+        });
+
+    }
+
+
+    const key = `${getTenantId(apiKey)}:${conversation.awb}`;
+
+
+    return withLock(key, async () => {
+
+        const current = await getConversationById(
+
+            req.params.id,
+            apiKey
+
+        );
+
+
+        if (isClosed(current) || current.status === "EXECUTING") {
+
+            return res.status(409).json({
+
+                message: "Conversation cannot be transferred right now"
+
+            });
+
+        }
+
+
+        const humanTakeover = owner === "human";
+
+
+        const updated = await updateConversation(
+
+            current._id,
+            apiKey,
+
+            {
+
+                humanTakeover,
+
+                status: humanTakeover
+                    ? "HUMAN_HANDOFF"
+                    : "ACTIVE",
+
+                pendingAction: null,
+
+                activeIntent: null,
+
+                collectedData: {},
+
+                confirmationAttempts: 0
+
+            }
+
+        );
+
+
+        await addTimelineEvent({
+
+            conversationId: current._id,
+
+            apiKey,
+
+            type: humanTakeover
+                ? "HUMAN_TAKEOVER"
+                : "AI_RESUMED"
+
+        });
+
+
+        res.json(await getDetails(updated, true));
+
+    });
+
+}
+
+
+router.post("/ops/conversations/:id/takeover", asyncRoute(async (req, res) => {
+
+    const { owner } = req.body;
+
+    if (!["human", "ai"].includes(owner)) {
+
+        return res.status(400).json({
+
+            message: "Invalid owner"
+
+        });
+
+    }
+
+    await changeOwner(req, res, owner);
+
+}));
+
+
+router.post("/ops/conversations/:id/resume", asyncRoute(async (req, res) => {
+
+    await changeOwner(req, res, "ai");
+
+}));
+
+
+// ==================== OPS: SEND MESSAGE ====================
+
+router.post("/ops/conversations/:id/messages", asyncRoute(async (req, res) => {
+
+    const apiKey = getApiKey();
+
+    const { text } = req.body;
+
+
+    if (
+
+        typeof text !== "string" ||
+        !text.trim() ||
+        text.length > 2000
+
+    ) {
+
+        return res.status(400).json({
+
+            message: "Invalid message"
+
+        });
+
+    }
+
+
+    const conversation = await getConversationById(
+
+        req.params.id,
+        apiKey
+
+    );
+
+
+    if (!conversation) {
+
+        return res.status(404).json({
+
+            message: "Conversation not found"
+
+        });
+
+    }
+
+
+    const key = `${getTenantId(apiKey)}:${conversation.awb}`;
+
+
+    await withLock(key, async () => {
+
+        const current = await getConversationById(
+
+            req.params.id,
+            apiKey
+
+        );
+
+
+        if (
+
+            isClosed(current) ||
+            current.status === "EXECUTING" ||
+            !current.humanTakeover
+
+        ) {
+
+            return res.status(409).json({
+
+                message: "Human takeover required"
+
+            });
+
+        }
+
+
+        // Basic operator policy restriction.
+
+        if (/refund|discount|free delivery|रिफंड|छूट/i.test(text)) {
+
+            return res.status(400).json({
+
+                message: "Message violates brand communication policy"
+
+            });
+
+        }
+
+
+        await saveMessage({
+
+            conversationId: current._id,
+
+            apiKey,
+
+            sender: "human_ops",
+
+            maskedText: sanitizeMessage(
+
+                text,
+
+                current.tmsSnapshot?.privateContext || {},
+
+                current,
+
+                "operator"
+
+            )
+
+        });
+
+
+        await addTimelineEvent({
+
+            conversationId: current._id,
+
+            apiKey,
+
+            type: "OPERATOR_REPLY"
+
+        });
+
+
+        await Conversation.updateOne(
+
+            { _id: current._id, "metrics.firstContactAt": null },
+
+            { $set: { "metrics.firstContactAt": new Date() } }
+
+        );
+
+
+        const updated = await getConversationById(
+
+            current._id,
+            apiKey
+
+        );
+
+
+        res.json(await getDetails(updated, true));
+
+    });
+
+}));
+
+
+// ==================== CUSTOMER: GET CHAT ====================
+
+router.get("/customer/conversations/:id", asyncRoute(async (req, res) => {
+
+    const id = getCustomerId(req);
+
+    if (!id) {
+
+        return res.status(401).json({
+
+            message: "Invalid or expired customer link"
+
+        });
+
+    }
+
+
+    const conversation = await getConversationById(
+
+        id,
+        getApiKey()
+
+    );
+
+
+    if (!conversation) {
+
+        return res.status(404).json({
+
+            message: "Conversation not found"
+
+        });
+
+    }
+
+
+    res.json(await getDetails(conversation));
+
+}));
+
+
+// ==================== CUSTOMER: SEND MESSAGE ====================
+
+router.post("/customer/conversations/:id/messages", asyncRoute(async (req, res) => {
+
+    const id = getCustomerId(req);
+
+    if (!id) {
+
+        return res.status(401).json({
+
+            message: "Invalid or expired customer link"
+
+        });
+
+    }
+
+
+    const { text } = req.body;
+
+    if (
+
+        typeof text !== "string" ||
+        !text.trim() ||
+        text.length > 2000
+
+    ) {
+
+        return res.status(400).json({
+
+            message: "Invalid message"
+
+        });
+
+    }
+
+
+    const apiKey = getApiKey();
+
+
+    await processCustomerMessage({
+
+        conversationId: id,
+
+        text,
+
+        apiKey
+
+    });
+
+
+    const conversation = await getConversationById(
+
+        id,
+        apiKey
+
+    );
+
+
+    res.json(await getDetails(conversation));
+
+}));
+
+
+export default router;
