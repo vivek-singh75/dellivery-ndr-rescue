@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { Routes, Route, Link, NavLink, useParams } from "react-router-dom";
+import CustomerSimulator from "./pages/CustomerSimulator.jsx";
 import {
     Package,
     MessageSquare,
@@ -875,10 +876,37 @@ function OpsLayout() {
 }
 
 export default function App() {
+
     return (
+
         <Routes>
-            <Route path="/chat/:id" element={<CustomerChat />} />
-            <Route path="/*" element={<OpsLayout />} />
+
+            <Route
+
+                path="/simulator"
+
+                element={<CustomerSimulator />}
+
+            />
+
+            <Route
+
+                path="/chat/:id"
+
+                element={<CustomerChat />}
+
+            />
+
+            <Route
+
+                path="/*"
+
+                element={<OpsLayout />}
+
+            />
+
         </Routes>
+
     );
+
 }

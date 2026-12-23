@@ -237,3 +237,21 @@ export async function sendCustomerMessage(id, text) {
     });
 
 }
+
+export async function getSimulatorInbox(token) {
+
+    return request({
+
+        method: "GET",
+
+        url: "/api/simulator/inbox",
+
+        headers: {
+
+            Authorization: `Bearer ${token}`
+
+        }
+
+    });
+
+}
