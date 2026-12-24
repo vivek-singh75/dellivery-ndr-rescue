@@ -19,11 +19,16 @@ import {
     sanitizeMessage
 } from "../services/conversationOrchestrator.js";
 
+import {
+    formatAddressConfirmation,
+    addressConfirmationPrompt
+} from "../agent/addressCollector.js";
+
 
 const router = express.Router();
 
 
-// ==================== CONFIG ====================
+// ================= CONFIG =================
 
 function getApiKey() {
 
@@ -34,21 +39,18 @@ function getApiKey() {
     }
 
     return apiKey;
-
 }
 
 
-// ==================== OPS AUTH ====================
+// ================= OPS AUTH =================
 
 function safeEqual(a, b) {
 
     const first = Buffer.from(a || "");
-
     const second = Buffer.from(b || "");
 
     return first.length === second.length &&
         crypto.timingSafeEqual(first, second);
-
 }
 
 
@@ -58,9 +60,7 @@ function isOpsAuthorized(req) {
         ?.replace(/^Bearer\s+/i, "");
 
     return Boolean(process.env.OPS_ACCESS_TOKEN) &&
-
         safeEqual(token, process.env.OPS_ACCESS_TOKEN);
-
 }
 
 
@@ -69,40 +69,32 @@ function requireOps(req, res, next) {
     if (!isOpsAuthorized(req)) {
 
         return res.status(401).json({
-
             message: "Unauthorized operator"
-
         });
 
     }
 
     next();
-
 }
 
 
 router.use("/ops", requireOps);
 
 
-// ==================== CUSTOMER ACCESS TOKEN ====================
-
-// Every customer can access only their own conversation.
+// ================= CUSTOMER TOKEN =================
 
 function signCustomerLink(value) {
 
     const secret = process.env.CUSTOMER_LINK_SECRET;
 
     if (!secret) {
-
         throw new Error("Customer link secret is missing");
-
     }
 
     return crypto
         .createHmac("sha256", secret)
         .update(value)
         .digest("hex");
-
 }
 
 
@@ -113,7 +105,6 @@ function createCustomerToken(id) {
     const value = `${id}.${expiry}`;
 
     return `${value}.${signCustomerLink(value)}`;
-
 }
 
 
@@ -125,87 +116,79 @@ function getCustomerId(req) {
         isOpsAuthorized(req) &&
         /^[a-f0-9]{24}$/i.test(req.params.id)
     ) {
-
         return req.params.id;
-
     }
 
 
-    const [id, expiry, signature] = req.params.id.split(".");
+    const parts = req.params.id.split(".");
+
+    if (parts.length !== 3) {
+        return null;
+    }
+
+    const [id, expiry, signature] = parts;
 
 
     if (
 
         !id ||
+
         !/^[a-f0-9]{24}$/i.test(id) ||
+
         !Number.isFinite(Number(expiry)) ||
+
         Date.now() >= Number(expiry) ||
+
         !signature
 
     ) {
-
         return null;
-
     }
 
 
     const expected = signCustomerLink(`${id}.${expiry}`);
 
-
     return safeEqual(signature, expected)
-
         ? id
-
         : null;
-
 }
 
 
-// ==================== HELPER FUNCTIONS ====================
+// ================= HELPER FUNCTIONS =================
 
 function isClosed(conversation) {
 
     return conversation.optOut || [
 
         "RESOLVED",
-
         "RTO",
-
         "OPTED_OUT",
-
         "CLOSED",
-
         "CLOSED_ABUSE"
 
     ].includes(conversation.status);
-
 }
 
 
 function formatStatus(status) {
 
     if (status === "HUMAN_TAKEOVER") {
-
         return "HUMAN_HANDOFF";
-
     }
 
     if (status === "CLOSED_ABUSE") {
-
         return "CLOSED";
-
     }
 
     if (status === "REMINDER_SENT") {
-
         return "ACTIVE";
-
     }
 
     return status;
-
 }
 
+
+// ================= FRONTEND RESPONSE =================
 
 function formatConversation(conversation, messages, timeline) {
 
@@ -272,9 +255,129 @@ function formatConversation(conversation, messages, timeline) {
         }))
 
     };
+}
+
+
+// ================= CUSTOMER ADDRESS CONFIRMATION =================
+
+function showAddressConfirmation(conversation, messages) {
+
+    const pending = conversation.pendingAction;
+
+
+    if (
+
+        conversation.status !== "AWAITING_CONFIRMATION" ||
+
+        pending?.intent !== "ADDRESS_UPDATE" ||
+
+        conversation.optOut ||
+
+        conversation.humanTakeover
+
+    ) {
+
+        return;
+
+    }
+
+
+    const address = pending.payload;
+
+    if (
+        !address?.line1 ||
+        !address.landmark ||
+        !address.city ||
+        !address.pincode
+    ) {
+
+        return;
+
+    }
+
+
+    // Do not show expired confirmation
+
+    const createdAt = new Date(pending.createdAt).getTime();
+
+    const elapsed = Date.now() - createdAt;
+
+
+    if (
+        !Number.isFinite(createdAt) ||
+        elapsed < 0 ||
+        elapsed >= 30 * 60 * 1000
+    ) {
+
+        return;
+
+    }
+
+
+    // Find the actual confirmation message,
+    // not an unrelated reminder or other agent message.
+
+    const confirmationTexts = [
+
+        "ENGLISH",
+        "HINGLISH",
+        "HINDI",
+        "TAMIL"
+
+    ].map(language => addressConfirmationPrompt(language));
+
+
+    const confirmationMessage = [...messages]
+
+        .reverse()
+
+        .find(message =>
+
+            message.role === "agent" &&
+
+            confirmationTexts.includes(message.text) &&
+
+            new Date(message.createdAt).getTime() >= createdAt
+
+        );
+
+
+    if (confirmationMessage) {
+
+        const languageMap = {
+
+            en: "ENGLISH",
+
+            hi: "HINDI",
+
+            hinglish: "HINGLISH",
+
+            ta: "TAMIL"
+
+        };
+
+
+        const language =
+
+            languageMap[conversation.language] ||
+
+            conversation.language;
+
+
+        confirmationMessage.text = formatAddressConfirmation(
+
+            address,
+
+            language
+
+        );
+
+    }
 
 }
 
+
+// ================= CONVERSATION DETAILS =================
 
 async function getDetails(conversation, isOperator = false) {
 
@@ -282,7 +385,13 @@ async function getDetails(conversation, isOperator = false) {
 
         conversationId: conversation._id
 
-    }).sort({ createdAt: 1 });
+    }).sort({
+
+        createdAt: 1,
+
+        _id: 1
+
+    });
 
 
     const timeline = isOperator
@@ -299,7 +408,9 @@ async function getDetails(conversation, isOperator = false) {
     const result = formatConversation(
 
         conversation,
+
         messages,
+
         timeline
 
     );
@@ -315,6 +426,18 @@ async function getDetails(conversation, isOperator = false) {
 
         delete result.timeline;
 
+
+        // Only authorized customer responses
+        // can display the pending corrected address.
+
+        showAddressConfirmation(
+
+            conversation,
+
+            result.messages
+
+        );
+
     }
 
 
@@ -323,7 +446,7 @@ async function getDetails(conversation, isOperator = false) {
 }
 
 
-// Handles async route errors.
+// ================= ASYNC ERROR HANDLER =================
 
 function asyncRoute(handler) {
 
@@ -333,15 +456,15 @@ function asyncRoute(handler) {
             .catch(next);
 
     };
-
 }
 
 
-// ==================== OPS: GET ALL CONVERSATIONS ====================
+// ================= OPS: ALL CONVERSATIONS =================
 
 router.get("/ops/conversations", asyncRoute(async (req, res) => {
 
     const apiKey = getApiKey();
+
 
     const conversations = await Conversation.find({
 
@@ -360,6 +483,7 @@ router.get("/ops/conversations", asyncRoute(async (req, res) => {
             conversationId: { $in: ids }
 
         }).sort({ createdAt: 1 }),
+
 
         TimelineEvent.find({
 
@@ -402,7 +526,7 @@ router.get("/ops/conversations", asyncRoute(async (req, res) => {
 }));
 
 
-// ==================== OPS: METRICS ====================
+// ================= OPS: METRICS =================
 
 router.get("/ops/metrics", asyncRoute(async (req, res) => {
 
@@ -496,13 +620,14 @@ router.get("/ops/metrics", asyncRoute(async (req, res) => {
 }));
 
 
-// ==================== OPS: CONVERSATION DETAILS ====================
+// ================= OPS: SINGLE CONVERSATION =================
 
 router.get("/ops/conversations/:id", asyncRoute(async (req, res) => {
 
     const conversation = await getConversationById(
 
         req.params.id,
+
         getApiKey()
 
     );
@@ -524,15 +649,17 @@ router.get("/ops/conversations/:id", asyncRoute(async (req, res) => {
 }));
 
 
-// ==================== OPS: HUMAN TAKEOVER / RESUME ====================
+// ================= HUMAN TAKEOVER =================
 
 async function changeOwner(req, res, owner) {
 
     const apiKey = getApiKey();
 
+
     const conversation = await getConversationById(
 
         req.params.id,
+
         apiKey
 
     );
@@ -557,9 +684,21 @@ async function changeOwner(req, res, owner) {
         const current = await getConversationById(
 
             req.params.id,
+
             apiKey
 
         );
+
+
+        if (!current) {
+
+            return res.status(404).json({
+
+                message: "Conversation not found"
+
+            });
+
+        }
 
 
         if (isClosed(current) || current.status === "EXECUTING") {
@@ -579,6 +718,7 @@ async function changeOwner(req, res, owner) {
         const updated = await updateConversation(
 
             current._id,
+
             apiKey,
 
             {
@@ -609,7 +749,9 @@ async function changeOwner(req, res, owner) {
             apiKey,
 
             type: humanTakeover
+
                 ? "HUMAN_TAKEOVER"
+
                 : "AI_RESUMED"
 
         });
@@ -626,6 +768,7 @@ router.post("/ops/conversations/:id/takeover", asyncRoute(async (req, res) => {
 
     const { owner } = req.body;
 
+
     if (!["human", "ai"].includes(owner)) {
 
         return res.status(400).json({
@@ -635,6 +778,7 @@ router.post("/ops/conversations/:id/takeover", asyncRoute(async (req, res) => {
         });
 
     }
+
 
     await changeOwner(req, res, owner);
 
@@ -648,7 +792,7 @@ router.post("/ops/conversations/:id/resume", asyncRoute(async (req, res) => {
 }));
 
 
-// ==================== OPS: SEND MESSAGE ====================
+// ================= OPS: SEND MESSAGE =================
 
 router.post("/ops/conversations/:id/messages", asyncRoute(async (req, res) => {
 
@@ -660,7 +804,9 @@ router.post("/ops/conversations/:id/messages", asyncRoute(async (req, res) => {
     if (
 
         typeof text !== "string" ||
+
         !text.trim() ||
+
         text.length > 2000
 
     ) {
@@ -677,6 +823,7 @@ router.post("/ops/conversations/:id/messages", asyncRoute(async (req, res) => {
     const conversation = await getConversationById(
 
         req.params.id,
+
         apiKey
 
     );
@@ -701,15 +848,29 @@ router.post("/ops/conversations/:id/messages", asyncRoute(async (req, res) => {
         const current = await getConversationById(
 
             req.params.id,
+
             apiKey
 
         );
 
 
+        if (!current) {
+
+            return res.status(404).json({
+
+                message: "Conversation not found"
+
+            });
+
+        }
+
+
         if (
 
             isClosed(current) ||
+
             current.status === "EXECUTING" ||
+
             !current.humanTakeover
 
         ) {
@@ -723,7 +884,7 @@ router.post("/ops/conversations/:id/messages", asyncRoute(async (req, res) => {
         }
 
 
-        // Basic operator policy restriction.
+        // Brand communication restrictions
 
         if (/refund|discount|free delivery|रिफंड|छूट/i.test(text)) {
 
@@ -772,9 +933,25 @@ router.post("/ops/conversations/:id/messages", asyncRoute(async (req, res) => {
 
         await Conversation.updateOne(
 
-            { _id: current._id, "metrics.firstContactAt": null },
+            {
 
-            { $set: { "metrics.firstContactAt": new Date() } }
+                _id: current._id,
+
+                tenantId: getTenantId(apiKey),
+
+                "metrics.firstContactAt": null
+
+            },
+
+            {
+
+                $set: {
+
+                    "metrics.firstContactAt": new Date()
+
+                }
+
+            }
 
         );
 
@@ -782,6 +959,7 @@ router.post("/ops/conversations/:id/messages", asyncRoute(async (req, res) => {
         const updated = await getConversationById(
 
             current._id,
+
             apiKey
 
         );
@@ -794,11 +972,15 @@ router.post("/ops/conversations/:id/messages", asyncRoute(async (req, res) => {
 }));
 
 
-// ==================== CUSTOMER: GET CHAT ====================
+// ================= CUSTOMER: GET CHAT =================
 
 router.get("/customer/conversations/:id", asyncRoute(async (req, res) => {
 
+    res.set("Cache-Control", "no-store");
+
+
     const id = getCustomerId(req);
+
 
     if (!id) {
 
@@ -814,6 +996,7 @@ router.get("/customer/conversations/:id", asyncRoute(async (req, res) => {
     const conversation = await getConversationById(
 
         id,
+
         getApiKey()
 
     );
@@ -835,11 +1018,15 @@ router.get("/customer/conversations/:id", asyncRoute(async (req, res) => {
 }));
 
 
-// ==================== CUSTOMER: SEND MESSAGE ====================
+// ================= CUSTOMER: SEND MESSAGE =================
 
 router.post("/customer/conversations/:id/messages", asyncRoute(async (req, res) => {
 
+    res.set("Cache-Control", "no-store");
+
+
     const id = getCustomerId(req);
+
 
     if (!id) {
 
@@ -854,10 +1041,13 @@ router.post("/customer/conversations/:id/messages", asyncRoute(async (req, res) 
 
     const { text } = req.body;
 
+
     if (
 
         typeof text !== "string" ||
+
         !text.trim() ||
+
         text.length > 2000
 
     ) {
@@ -888,20 +1078,31 @@ router.post("/customer/conversations/:id/messages", asyncRoute(async (req, res) 
     const conversation = await getConversationById(
 
         id,
+
         apiKey
 
     );
+
+
+    if (!conversation) {
+
+        return res.status(404).json({
+
+            message: "Conversation not found"
+
+        });
+
+    }
 
 
     res.json(await getDetails(conversation));
 
 }));
 
+
 // ================= CUSTOMER SIMULATOR =================
 
 router.get("/simulator/inbox", asyncRoute(async (req, res) => {
-
-    // Only available in sandbox demonstration mode.
 
     if (process.env.ENABLE_CUSTOMER_SIMULATOR !== "true") {
 
@@ -1045,4 +1246,3 @@ router.get("/simulator/inbox", asyncRoute(async (req, res) => {
 
 
 export default router;
-

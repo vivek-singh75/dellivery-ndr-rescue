@@ -47,11 +47,17 @@ export async function pollNdrOnce() {
 
     const apiKey = process.env.TMS_API_KEY;
 
+
     const response = await getNdrEvents(
+
         currentPage,
+
         50,
+
         apiKey
+
     );
+
 
     let started = 0;
 
@@ -65,11 +71,10 @@ export async function pollNdrOnce() {
         }
 
 
-        // Check existing conversation
-
         const existing = await getConversationByAwb(
 
             ndr.awb,
+
             apiKey
 
         );
@@ -82,11 +87,10 @@ export async function pollNdrOnce() {
         }
 
 
-        // Check current shipment status
-
         const shipment = await getShipment(
 
             ndr.awb,
+
             apiKey
 
         );
@@ -95,7 +99,9 @@ export async function pollNdrOnce() {
         if (
 
             shipment.status !== "NDR" ||
+
             shipment.opted_out ||
+
             shipment.next_attempt
 
         ) {
@@ -104,8 +110,6 @@ export async function pollNdrOnce() {
 
         }
 
-
-        // Automatically start AI conversation
 
         const result = await startConversation({
 
@@ -121,16 +125,14 @@ export async function pollNdrOnce() {
 
         console.log(
 
-            "[NDR] AWB:", ndr.awb,
+            "[NDR] Opening messages:",
 
-            "| Opening messages:", result.messages.length
+            result.messages.length
 
         );
 
     }
 
-
-    // Fetch next page when current page is processed.
 
     if (started < MAX_NEW_CONVERSATIONS) {
 
@@ -141,7 +143,9 @@ export async function pollNdrOnce() {
 
     console.log(
 
-        "[NDR] Conversations created:", started
+        "[NDR] Conversations created:",
+
+        started
 
     );
 
@@ -157,15 +161,20 @@ function getReminderMessage(language) {
 
     const messages = {
 
-        en: "Do you still need help with your delivery? Please let us know.",
+        en:
+            "Do you still need help with your delivery? Please let us know.",
 
-        hinglish: "Kya aapko apni delivery receive karne mein madad chahiye? Kripya reply karein.",
+        hinglish:
+            "Kya aapko apni delivery receive karne mein madad chahiye? Kripya reply karein.",
 
-        hi: "क्या आपको अपनी डिलीवरी में सहायता चाहिए? कृपया जवाब दें।",
+        hi:
+            "क्या आपको अपनी डिलीवरी में सहायता चाहिए? कृपया जवाब दें।",
 
-        ta: "உங்கள் டெலிவரிக்கு உதவி தேவையா? தயவுசெய்து பதிலளிக்கவும்."
+        ta:
+            "உங்கள் டெலிவரிக்கு உதவி தேவையா? தயவுசெய்து பதிலளிக்கவும்."
 
     };
+
 
     return messages[language] || messages.hinglish;
 
@@ -174,14 +183,36 @@ function getReminderMessage(language) {
 
 // ==================== REMINDER POLLER ====================
 
-export async function processRemindersOnce() {
+export async function processRemindersOnce({
+
+    conversationId = null,
+
+    now = new Date()
+
+} = {}) {
 
     const apiKey = process.env.TMS_API_KEY;
 
     const tenantId = getTenantId(apiKey);
 
 
-    const conversations = await Conversation.find({
+    const reminderCutoff = new Date(
+
+        now.getTime() - REMINDER_DELAY
+
+    );
+
+
+    const handoffCutoff = new Date(
+
+        now.getTime() - HANDOFF_DELAY
+
+    );
+
+
+    // Find only eligible conversations
+
+    const filter = {
 
         tenantId,
 
@@ -195,11 +226,64 @@ export async function processRemindersOnce() {
 
         "metrics.firstContactAt": {
 
-            $lte: new Date(Date.now() - REMINDER_DELAY)
+            $type: "date",
 
-        }
+            $lte: reminderCutoff
 
-    }).limit(100);
+        },
+
+        $or: [
+
+            {
+
+                reminderSent: {
+                    $ne: true
+                }
+
+            },
+
+            {
+
+                reminderSent: true,
+
+                reminderSentAt: {
+
+                    $type: "date",
+
+                    $lte: handoffCutoff
+
+                }
+
+            }
+
+        ]
+
+    };
+
+
+    // Optional: Process only one conversation during testing
+
+    if (conversationId) {
+
+        filter._id = conversationId;
+
+    }
+
+
+    const conversations = await Conversation.find(filter)
+
+        .sort({
+
+            "metrics.firstContactAt": 1
+
+        })
+
+        .limit(100);
+
+
+    let reminded = 0;
+
+    let handedOff = 0;
 
 
     for (const conversation of conversations) {
@@ -207,43 +291,37 @@ export async function processRemindersOnce() {
         const key = `${tenantId}:${conversation.awb}`;
 
 
-        await withLock(key, async () => {
+        const result = await withLock(key, async () => {
 
-            // Transaction prevents partial database updates.
+            return mongoose.connection.transaction(async session => {
 
-            await mongoose.connection.transaction(async session => {
+                // Recheck eligibility inside transaction
 
                 const current = await Conversation.findOne({
 
-                    _id: conversation._id,
+                    ...filter,
 
-                    tenantId,
-
-                    status: "ACTIVE",
-
-                    optOut: false,
-
-                    humanTakeover: false,
-
-                    "metrics.lastInboundAt": null
+                    _id: conversation._id
 
                 }).session(session);
 
 
                 if (!current) {
 
-                    return;
+                    return null;
 
                 }
 
 
-                // CASE 1: First reminder
+                // ================= FIRST REMINDER =================
 
                 if (!current.reminderSent) {
 
                     await Message.create(
 
                         [{
+
+                            tenantId,
 
                             conversationId: current._id,
 
@@ -266,11 +344,11 @@ export async function processRemindersOnce() {
 
                     current.reminderSent = true;
 
-                    current.reminderSentAt = new Date();
+                    current.reminderSentAt = now;
 
                     current.nextReminderAt = new Date(
 
-                        Date.now() + HANDOFF_DELAY
+                        now.getTime() + HANDOFF_DELAY
 
                     );
 
@@ -281,6 +359,8 @@ export async function processRemindersOnce() {
                     await TimelineEvent.create(
 
                         [{
+
+                            tenantId,
 
                             conversationId: current._id,
 
@@ -295,23 +375,32 @@ export async function processRemindersOnce() {
                     );
 
 
-                    return;
+                    return "REMINDER_SENT";
 
                 }
 
 
-                // CASE 2: No reply even after reminder
+                // ================= HUMAN HANDOFF =================
 
-                const elapsed = Date.now() -
+                if (
 
-                    new Date(current.reminderSentAt).getTime();
+                    current.reminderSentAt &&
 
+                    now.getTime() -
 
-                if (elapsed >= HANDOFF_DELAY) {
+                    new Date(current.reminderSentAt).getTime()
+
+                    >= HANDOFF_DELAY
+
+                ) {
 
                     current.status = "HUMAN_HANDOFF";
 
+                    current.humanTakeover = true;
+
                     current.nextReminderAt = null;
+
+                    current.pendingAction = null;
 
 
                     await current.save({ session });
@@ -320,6 +409,8 @@ export async function processRemindersOnce() {
                     await TimelineEvent.create(
 
                         [{
+
+                            tenantId,
 
                             conversationId: current._id,
 
@@ -339,13 +430,42 @@ export async function processRemindersOnce() {
 
                     );
 
+
+                    return "HUMAN_HANDOFF";
+
                 }
+
+
+                return null;
 
             });
 
         });
 
+
+        if (result === "REMINDER_SENT") {
+
+            reminded++;
+
+        }
+
+
+        if (result === "HUMAN_HANDOFF") {
+
+            handedOff++;
+
+        }
+
     }
+
+
+    return {
+
+        reminded,
+
+        handedOff
+
+    };
 
 }
 
@@ -359,8 +479,6 @@ export function startBackgroundServices() {
     let reminding = false;
 
 
-    // Run NDR polling
-
     async function runPoller() {
 
         if (polling) {
@@ -368,6 +486,7 @@ export function startBackgroundServices() {
             return;
 
         }
+
 
         polling = true;
 
@@ -378,7 +497,13 @@ export function startBackgroundServices() {
 
         } catch (error) {
 
-            console.error("[NDR] Poll failed:", error.name);
+            console.error(
+
+                "[NDR] Poll failed:",
+
+                error.name
+
+            );
 
         } finally {
 
@@ -389,8 +514,6 @@ export function startBackgroundServices() {
     }
 
 
-    // Run reminder polling
-
     async function runReminders() {
 
         if (reminding) {
@@ -399,16 +522,36 @@ export function startBackgroundServices() {
 
         }
 
+
         reminding = true;
 
 
         try {
 
-            await processRemindersOnce();
+            const result = await processRemindersOnce();
+
+
+            if (result.reminded || result.handedOff) {
+
+                console.log(
+
+                    "[REMINDER]",
+
+                    result
+
+                );
+
+            }
 
         } catch (error) {
 
-            console.error("[REMINDER] Failed:", error.name);
+            console.error(
+
+                "[REMINDER] Failed:",
+
+                error.name
+
+            );
 
         } finally {
 
@@ -419,11 +562,10 @@ export function startBackgroundServices() {
     }
 
 
-    // Schedule recurring tasks
-
     const pollTimer = setInterval(
 
         runPoller,
+
         POLL_INTERVAL
 
     );
@@ -432,6 +574,7 @@ export function startBackgroundServices() {
     const reminderTimer = setInterval(
 
         runReminders,
+
         30000
 
     );
@@ -440,20 +583,17 @@ export function startBackgroundServices() {
     console.log("[BACKGROUND] Services started");
 
 
-    // Run immediately when server starts
-
     runPoller();
 
     runReminders();
 
-
-    // Stop timers during server shutdown
 
     return function stopBackgroundServices() {
 
         clearInterval(pollTimer);
 
         clearInterval(reminderTimer);
+
 
         console.log("[BACKGROUND] Services stopped");
 

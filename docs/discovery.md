@@ -1,43 +1,105 @@
-# Dellivery NDR Rescue Pilot — Discovery Note
+# Dellivery NDR Rescue — Discovery Note
 
-**Owner:** Vivek Singh (Forward Deployed Engineer, 5-Day Pilot)  
-**Stakeholders:** Ritu Malhotra (Head of Last-Mile Ops), Fatima (NDR Desk Lead), Karan (TMS Engineer)  
-**Date:** December 2026
+## 1. Problem Statement
 
-## 1. Users & Problem Statement
-Dellivery ships for ~2,000 D2C brands; ~18% of COD orders hit an NDR on first attempt. Today, a 40-person NDR desk in Gurugram works off spreadsheets, reaches ~35% of customers (often after RTO is already triggered), and faces ₹150–₹200 two-way freight loss per RTO.
+Approximately 18% of cash-on-delivery shipments fail on
+their first delivery attempt.
 
-- **End customers:** Need fast, multilingual chat resolution (English, Hinglish, Hindi script, Tamil script) without spam.
-- **NDR desk agents:** Need live conversation visibility, filters, timeline audit trails, and seamless human takeover.
-- **Ops leadership:** Need rescue rates, turnaround time, and unit economics (₹ cost per rescued shipment).
+Dellivery's 40-person NDR operations team currently
+contacts customers manually using spreadsheets and
+phone calls. The team reaches approximately 35% of
+customers, often after shipments are marked for return.
 
-## 2. Current Process vs. Target Pilot Flow
-- **As-Is:** NDR occurs → spreadsheet export → manual calling → delayed/missed contact → high RTO, duplicate courier runs, or unauthorized discount promises.
-- **To-Be:** Poll TMS (`GET /v1/ndr`, 50/page, shared 30 RPM limiter) + webhook backup → mask PII before prompts/logs → run multilingual agent with read-back confirmation → validate pincode & IST non-Sunday dates → idempotent TMS write-back (`Idempotency-Key`) → Ops Console + single reminder then takeover.
+Every return-to-origin (RTO) costs the brand ₹150–₹200
+in two-way freight.
 
-## 3. Success Metrics (4-Week Pilot & Guardrails)
-- **RTO rate:** 31% → **< 24%**
-- **Re-attempt success:** **> 70%**
-- **Median time to resolve:** **< 2 hours**
-- **First-contact SLA:** **< 30 minutes** post-NDR
-- **AI unit cost:** **≤ ₹10 per rescued shipment** (tracked via token/cost ledger)
+The pilot aims to automate customer outreach and
+resolve recoverable delivery failures.
 
-## 4. Scope & Non-Scope
-- **In-Scope:**
-  - Resilient TMS client (30 RPM limit, `Retry-After`, 5xx backoff, pagination, `Idempotency-Key` writes).
-  - Conversation agent for `CUSTOMER_NOT_REACHABLE`, `ADDRESS_ISSUE`, prepaid switch, and RTO/refusal handling with confirmation.
-  - Deterministic `STOP` opt-out (`POST /v1/shipments/{awb}/opt-out`), 1 reminder → ops takeover, polite abuse close.
-  - Ops Console (filters, chat view, takeover, metrics, per-AWB timeline) + `/api/eval/*` hooks + 300-convo eval harness.
-  - Pre-write pincode check (`GET /v1/pincodes/{pincode}`) and per-brand config (tone, allowed actions, languages).
-- **Non-Scope:**
-  - Full production WhatsApp Business API billing/approval (web chat simulator for pilot).
-  - Discounts, promo codes, refunds, free delivery, or SKU/item edits.
-  - Fraud investigation on "never ordered" claims (confirm politely and mark RTO).
-  - Payment gateway settlement (TMS dispatches payment link).
+## 2. Users and Stakeholders
 
-## 5. Key Risks & Mitigations
-- **Duplicate reschedules on lost TMS responses:** Deterministic `Idempotency-Key` header + DB-backed deduplication before/after retries.
-- **TMS flakiness & 429s:** Per-key 30 RPM queue, `Retry-After` handling, jittered exponential backoff; poll alongside webhooks.
-- **PII exposure in LLMs/logs:** Strip/mask phone numbers, customer names, and street lines prior to LLM calls and logging.
-- **Invalid slots/pincodes:** Enforce `Asia/Kolkata` date math (today to +3 days, no Sundays) and verify pincode serviceability before write-back.
-- **Policy/safety breaches:** Hard guardrails blocking refunds/discounts; immediate `STOP` opt-out; polite close on abuse.
+- Customers: Correct delivery details, reschedule,
+  switch to prepaid or refuse delivery.
+- NDR Operations Team: Monitor conversations,
+  handle escalations and take over from the AI.
+- Operations Head: Track rescue performance,
+  resolution time and operational cost.
+- TMS Team: Ensure reliable and duplicate-free
+  shipment updates.
+
+## 3. Proposed Workflow
+
+1. Receive NDR events through TMS polling.
+2. Identify the delivery failure reason and language.
+3. Automatically initiate a customer conversation.
+4. Collect and validate the required information.
+5. Obtain explicit customer confirmation.
+6. Execute an idempotent TMS write-back.
+7. Record the shipment timeline and update the
+   operations dashboard.
+8. Send one reminder for unanswered conversations.
+9. Escalate to human operators if no response arrives.
+
+## 4. Success Metrics
+
+| Metric | Baseline | Pilot Target |
+|---|---|---|
+| RTO rate | 31% | Below 24% |
+| Re-attempt success | Not provided | Above 70% |
+| Median resolution time | Not provided | Under 2 hours |
+| First customer outreach | Manual | Within 30 minutes |
+| Cost per rescued shipment | Not provided | ₹10 or less |
+
+A successfully scheduled re-attempt is a rescue
+candidate, not proof of successful delivery.
+Actual delivery success must be measured separately
+using subsequent TMS shipment outcomes.
+
+## 5. Scope
+
+- TMS integration with retries, pagination,
+  rate limiting and idempotency.
+- WhatsApp-style customer web chat.
+- English, Hindi, Hinglish and Tamil conversations.
+- Re-attempt scheduling.
+- Address and pincode validation.
+- Prepaid conversion and RTO confirmation.
+- Customer opt-out.
+- Single reminder and human handoff.
+- Operations dashboard and shipment timeline.
+
+## 6. Non-Scope
+
+- Real WhatsApp Business production integration.
+- Refund processing and discount authorization.
+- Payment collection inside the application.
+- Courier route optimization.
+- Full production-scale rollout.
+
+## 7. Risks and Mitigation
+
+| Risk | Mitigation |
+|---|---|
+| TMS outages | Retry with backoff |
+| Duplicate shipment updates | Persistent idempotency keys |
+| LLM hallucinations | Structured outputs and validation |
+| Incorrect rescheduling | Explicit customer confirmation |
+| Customer PII exposure | Local address extraction and masking |
+| Abusive customers | Polite closure |
+| AI provider failures | Backup credentials and provider failover |
+| Free-tier limits | Controlled pilot volume |
+| Unanswered conversations | One reminder, then human handoff |
+
+Pincode serviceability does not guarantee city-pincode
+consistency. Production rollout requires stronger
+address verification.
+
+## 8. Pilot Rollout
+
+Start with a limited shipment batch and monitor
+outreach latency, customer responses, write-back
+success, duplicate operations, escalation rates,
+delivery outcomes and cost.
+
+Increase volume only after verifying safety,
+reliability and operational performance.

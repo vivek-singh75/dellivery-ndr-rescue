@@ -3,6 +3,11 @@ import { randomUUID } from "node:crypto";
 import Conversation from "../models/Conversation.js";
 
 import {
+    looksLikeAddressDetails,
+    formatAddressConfirmation
+} from "../agent/addressCollector.js";
+
+import {
 
     startConversation as startAgent,
 
@@ -159,6 +164,24 @@ function isStopRequest(text) {
 // ==================== PRIVACY ====================
 
 export function sanitizeMessage(text, shipment, state, sender) {
+
+    if (
+        sender === "customer" &&
+        (
+            looksLikeAddressDetails(text) ||
+            (
+                state?.activeIntent === "ADDRESS_UPDATE" &&
+                [
+                    "COLLECTING_DETAILS",
+                    "AWAITING_CONFIRMATION"
+                ].includes(state.status)
+            )
+        )
+    ) {
+
+        return "[PRIVATE_ADDRESS_FIELD]";
+
+    }
 
     if (
 
@@ -417,12 +440,10 @@ async function saveReply({
 
 
     const maskedText = sanitizeMessage(
-
         text,
         shipment,
         state,
         "agent"
-
     );
 
 
@@ -437,7 +458,6 @@ async function saveReply({
         maskedText,
 
         language:
-
             databaseLanguages[state?.language] ||
             conversation.language
 
@@ -455,37 +475,61 @@ async function saveReply({
     });
 
 
-    // Record first outreach time
-
     await Conversation.updateOne(
 
         {
-
             _id: conversation._id,
 
             tenantId: getTenantId(apiKey),
 
             "metrics.firstContactAt": null
-
         },
 
         {
-
             $set: {
-
                 "metrics.firstContactAt": new Date()
-
             }
-
         }
 
     );
 
 
-    return [{ text: maskedText }];
+    // Show complete address to authorized customer
+
+    if (
+
+        state?.status === "AWAITING_CONFIRMATION" &&
+
+        state.pendingAction?.intent === "ADDRESS_UPDATE"
+
+    ) {
+
+        return [
+
+            {
+
+                text: formatAddressConfirmation(
+
+                    state.pendingAction.payload,
+
+                    state.language
+
+                )
+
+            }
+
+        ];
+
+    }
+
+
+    return [
+
+        { text: maskedText }
+
+    ];
 
 }
-
 
 // ==================== VERIFIED ACTION REPLY ====================
 

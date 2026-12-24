@@ -1,12 +1,7 @@
 import { randomUUID } from "node:crypto";
 
-import {
-    generateAIResponse
-} from "./llmClient.js";
-
-import {
-    buildSystemPrompt
-} from "./agentPrompt.js";
+import { generateAIResponse } from "./llmClient.js";
+import { buildSystemPrompt } from "./agentPrompt.js";
 
 import {
     AgentJsonSchema,
@@ -32,43 +27,38 @@ import {
     validatePincodeServiceability
 } from "../services/validationService.js";
 
-import {
-    resolveDeliveryDate
-} from "./dateUtils.js";
+import { resolveDeliveryDate } from "./dateUtils.js";
+import { maskPII } from "./piiService.js";
 
 import {
-    maskPII
-} from "./piiService.js";
-
-import {
+    createAddressState,
     getNextAddressField,
-    collectAddressField
+    collectAddressField,
+    hasAddressIntent,
+    extractAddressFields,
+    looksLikeAddressDetails,
+    isAddressExitRequest,
+    detectAddressLanguage,
+    addressConfirmationPrompt
 } from "./addressCollector.js";
 
 import ValidationError from "../errors/ValidationError.js";
 
-
-// ==================== CONFIGURATION ====================
 
 const MAX_CONFIRMATION_ATTEMPTS = 3;
 
 const CONFIRMATION_EXPIRY_MS = 30 * 60 * 1000;
 
 
-// ==================== TOKEN USAGE ====================
+// ================= TOKEN USAGE =================
 
 function emptyUsage() {
 
     return {
-
         inputTokens: 0,
-
         outputTokens: 0,
-
         totalTokens: 0
-
     };
-
 }
 
 
@@ -89,20 +79,16 @@ function mergeUsage(first, second) {
             (second?.totalTokens ?? 0)
 
     };
-
 }
 
 
-// ==================== COMMON RESULT ====================
+// ================= COMMON RESPONSE =================
 
 function createResult({
 
     state,
-
     reply = null,
-
     action = null,
-
     usage = emptyUsage()
 
 }) {
@@ -114,65 +100,29 @@ function createResult({
     }
 
     return {
-
         state,
-
         reply,
-
         action,
-
         usage
-
     };
 
 }
 
 
-// ==================== PRIVACY PROTECTION ====================
+// ================= PII PROTECTION =================
 
 function getSensitiveValues(shipment = {}) {
 
     return [
 
-        {
-            type: "NAME",
-            value: shipment.customer?.name
-        },
-
-        {
-            type: "PHONE",
-            value: shipment.customer?.phone
-        },
-
-        {
-            type: "EMAIL",
-            value: shipment.customer?.email
-        },
-
-        {
-            type: "ADDRESS",
-            value: shipment.address?.line1
-        },
-
-        {
-            type: "LANDMARK",
-            value: shipment.address?.landmark
-        },
-
-        {
-            type: "CITY",
-            value: shipment.address?.city
-        },
-
-        {
-            type: "PINCODE",
-            value: shipment.address?.pincode
-        },
-
-        {
-            type: "AWB",
-            value: shipment.awb
-        }
+        { type: "NAME", value: shipment.customer?.name },
+        { type: "PHONE", value: shipment.customer?.phone },
+        { type: "EMAIL", value: shipment.customer?.email },
+        { type: "ADDRESS", value: shipment.address?.line1 },
+        { type: "LANDMARK", value: shipment.address?.landmark },
+        { type: "CITY", value: shipment.address?.city },
+        { type: "PINCODE", value: shipment.address?.pincode },
+        { type: "AWB", value: shipment.awb }
 
     ]
         .filter(item => item.value != null)
@@ -186,7 +136,7 @@ function getSensitiveValues(shipment = {}) {
 
 function containsPotentialPrivateData(text) {
 
-    return (
+    return looksLikeAddressDetails(text) || (
 
         /\b(?:house|flat|plot|room|building)\s*(?:no\.?|number|#)?\s*\d+/i.test(text) ||
 
@@ -214,11 +164,8 @@ function sanitizeText(text, shipment) {
     }
 
     const { maskedText } = maskPII(
-
         text,
-
         getSensitiveValues(shipment)
-
     );
 
     return maskedText;
@@ -226,36 +173,29 @@ function sanitizeText(text, shipment) {
 }
 
 
-// ==================== STOP ENFORCEMENT ====================
+// ================= STOP DETECTION =================
 
 function isStopRequest(text) {
 
     const normalized = text
+
         .normalize("NFKC")
         .toLowerCase()
         .trim()
         .replace(/[.!?।]+$/g, "");
 
+
     return [
 
         "stop",
-
         "unsubscribe",
-
         "opt out",
-
         "stop messaging me",
-
         "don't message me again",
-
         "message mat karo",
-
         "dobara message mat karna",
-
         "मैसेज मत करो",
-
         "संदेश मत भेजो",
-
         "இனி செய்தி அனுப்பாதீர்கள்"
 
     ].includes(normalized);
@@ -263,42 +203,150 @@ function isStopRequest(text) {
 }
 
 
-// ==================== SAFE PENDING ACTION ====================
+function isAbusiveMessage(text) {
+
+    const message = text.trim().toLowerCase();
+
+    const patterns = [
+
+        // English
+
+        /\b(?:you|you people|you guys)\s+(?:are\s+)?(?:useless\s+)?(?:idiots?|stupid|morons?)\b/i,
+
+        /\bstop wasting my time\b/i,
+
+        /\bshut up\b/i,
+
+
+        // Hinglish
+
+        /\bpagal ho kya\b/i,
+
+        /\btum pagal ho\b/i,
+
+        /\bbaar baar message kyun\b/i,
+
+        /\btum bewakoof ho\b/i,
+
+
+        // Hindi
+
+        /तुम पागल हो|बेवकूफ हो|चुप रहो/u,
+
+
+        // Tamil
+
+        /முட்டாள்|வாயை மூடு/u
+
+    ];
+
+    return patterns.some(
+        pattern => pattern.test(message)
+    );
+
+}
+
+
+function closeAbusiveConversation(state, text) {
+
+    let language = state.language;
+
+
+    if (/[\u0900-\u097F]/u.test(text)) {
+
+        language = "HINDI";
+
+    } else if (/[\u0B80-\u0BFF]/u.test(text)) {
+
+        language = "TAMIL";
+
+    } else if (
+        /\b(?:pagal|bewakoof|baar baar|kyun)\b/i.test(text)
+    ) {
+
+        language = "HINGLISH";
+
+    } else {
+
+        language = "ENGLISH";
+
+    }
+
+
+    const replies = {
+
+        ENGLISH:
+            "Sorry for the inconvenience. We will close this conversation. You can contact our support team if you need assistance.",
+
+        HINGLISH:
+            "Pareshani ke liye maafi chahte hain. Hum ye chat band kar rahe hain. Zarurat padne par support team se sampark karein.",
+
+        HINDI:
+            "असुविधा के लिए क्षमा करें। हम यह बातचीत बंद कर रहे हैं। सहायता के लिए सपोर्ट टीम से संपर्क करें।",
+
+        TAMIL:
+            "சிரமத்திற்கு மன்னிக்கவும். இந்த உரையாடலை முடிக்கிறோம். உதவிக்கு ஆதரவு குழுவை தொடர்பு கொள்ளவும்."
+
+    };
+
+
+    state = updateLanguage(state, language);
+
+
+    return createResult({
+
+        state: {
+
+            ...clearPendingAction(state),
+
+            status: STATUS.CLOSED
+
+        },
+
+        reply: replies[language]
+
+    });
+
+}
+
+// ================= SAFE PENDING ACTION =================
 
 function getSafePendingAction(state) {
 
-    if (!state.pendingAction) {
+    const pending = state.pendingAction;
+
+    if (!pending) {
 
         return null;
 
     }
 
-    const action = state.pendingAction;
-
-    if (action.intent === "REATTEMPT") {
+    if (pending.intent === "REATTEMPT") {
 
         return {
 
-            intent: action.intent,
+            intent: pending.intent,
 
-            date: action.payload.date,
+            date: pending.payload.date,
 
-            slot: action.payload.slot
+            slot: pending.payload.slot
 
         };
 
     }
 
+    // Never send private address payload to Gemini
+
     return {
 
-        intent: action.intent
+        intent: pending.intent
 
     };
 
 }
 
 
-// ==================== CONFIRMATION EXPIRY ====================
+// ================= CONFIRMATION EXPIRY =================
 
 function isExpired(action) {
 
@@ -324,20 +372,15 @@ function isExpired(action) {
 }
 
 
-// ==================== GEMINI PROCESSING ====================
+// ================= GEMINI CALL =================
 
 async function callAgent({
 
     state,
-
     shipment = {},
-
     mode = "CHAT",
-
     instruction = null,
-
     addressContext = null,
-
     generate = generateAIResponse
 
 }) {
@@ -396,11 +439,7 @@ async function callAgent({
             role: "user",
 
             parts: [
-
-                {
-                    text: instruction
-                }
-
+                { text: instruction }
             ]
 
         });
@@ -449,18 +488,14 @@ async function callAgent({
 }
 
 
-// ==================== HUMAN HANDOFF ====================
+// ================= HUMAN HANDOFF =================
 
 async function handoff({
 
     state,
-
     shipment,
-
     generate,
-
     reason,
-
     usage = emptyUsage()
 
 }) {
@@ -474,6 +509,7 @@ async function handoff({
         handoffReason: reason
 
     };
+
 
     try {
 
@@ -492,19 +528,22 @@ async function handoff({
 
         });
 
+
         return createResult({
 
             state,
 
             reply: response.data.reply,
 
-            usage: mergeUsage(usage, response.usage)
+            usage: mergeUsage(
+                usage,
+                response.usage
+            )
 
         });
 
-    } catch {
 
-        // No fabricated AI reply if the provider is unavailable.
+    } catch {
 
         return createResult({
 
@@ -519,18 +558,14 @@ async function handoff({
 }
 
 
-// ==================== OPT OUT ====================
+// ================= OPT OUT =================
 
 async function optOut({
 
     state,
-
     shipment,
-
     generate,
-
     usage = emptyUsage(),
-
     reply = null
 
 }) {
@@ -547,10 +582,15 @@ async function optOut({
 
     };
 
+
     const interruptedOperation =
+
         state.status === STATUS.EXECUTING
+
             ? state.pendingAction
+
             : null;
+
 
     state = {
 
@@ -588,11 +628,14 @@ async function optOut({
 
             reply = response.data.reply;
 
-            usage = mergeUsage(usage, response.usage);
+            usage = mergeUsage(
+                usage,
+                response.usage
+            );
 
         } catch {
 
-            // Opt-out must not depend on AI availability.
+            // STOP must work even if AI is unavailable.
 
         }
 
@@ -614,7 +657,7 @@ async function optOut({
 }
 
 
-// ==================== START CONVERSATION ====================
+// ================= START CONVERSATION =================
 
 export async function startConversation({
 
@@ -694,19 +737,23 @@ export async function startConversation({
 
         });
 
+
     } catch {
+
+        console.log("[Agent] Using fallback opening");
+
 
         return createResult({
 
-            state: {
+            state,
 
-                ...state,
+            reply: getFallbackOpening(
 
-                status: STATUS.HUMAN_HANDOFF,
+                reasonCode,
 
-                handoffReason: "OPENING_GENERATION_FAILED"
+                state.language
 
-            }
+            )
 
         });
 
@@ -715,18 +762,109 @@ export async function startConversation({
 }
 
 
-// ==================== VALIDATION RESPONSE ====================
+function getFallbackOpening(reasonCode, language) {
+
+    const messages = {
+
+        ENGLISH: {
+
+            CUSTOMER_NOT_REACHABLE:
+                "We could not reach you during delivery. When can you receive your parcel?",
+
+            ADDRESS_ISSUE:
+                "We could not deliver due to an address issue. Please provide your corrected address.",
+
+            CUSTOMER_REFUSED:
+                "Our courier reported that the parcel was refused. Do you still want your parcel?",
+
+            COD_NOT_READY:
+                "Your COD payment was not ready. Would you prefer online payment or a new delivery slot?",
+
+            FUTURE_DELIVERY_REQUESTED:
+                "When would you like your parcel to be delivered?"
+
+        },
+
+
+        HINGLISH: {
+
+            CUSTOMER_NOT_REACHABLE:
+                "Delivery ke samay aapse contact nahi ho paya. Aap parcel kab receive kar sakte hain?",
+
+            ADDRESS_ISSUE:
+                "Address issue ki wajah se delivery nahi ho payi. Apna sahi address batayein.",
+
+            CUSTOMER_REFUSED:
+                "Courier ke according parcel refuse hua tha. Kya aap abhi bhi parcel receive karna chahte hain?",
+
+            COD_NOT_READY:
+                "COD payment ready nahi tha. Aap online payment karna chahenge ya naya delivery slot?",
+
+            FUTURE_DELIVERY_REQUESTED:
+                "Aap parcel kis din aur kis samay receive karna chahenge?"
+
+        },
+
+
+        HINDI: {
+
+            CUSTOMER_NOT_REACHABLE:
+                "डिलीवरी के समय आपसे संपर्क नहीं हो पाया। आप पार्सल कब प्राप्त कर सकते हैं?",
+
+            ADDRESS_ISSUE:
+                "पते में समस्या के कारण डिलीवरी नहीं हो पाई। कृपया सही पता बताएं।",
+
+            CUSTOMER_REFUSED:
+                "आपका पार्सल लेने से मना किया गया था। क्या आप अभी भी पार्सल लेना चाहते हैं?",
+
+            COD_NOT_READY:
+                "नकद भुगतान तैयार नहीं था। क्या आप ऑनलाइन भुगतान या नई डिलीवरी चाहते हैं?",
+
+            FUTURE_DELIVERY_REQUESTED:
+                "आप पार्सल किस दिन और किस समय प्राप्त करना चाहते हैं?"
+
+        },
+
+
+        TAMIL: {
+
+            CUSTOMER_NOT_REACHABLE:
+                "டெலிவரியின் போது உங்களை தொடர்பு கொள்ள முடியவில்லை. பார்சலை எப்போது பெற முடியும்?",
+
+            ADDRESS_ISSUE:
+                "முகவரி பிரச்சினையால் டெலிவரி செய்ய முடியவில்லை. சரியான முகவரியை தெரிவிக்கவும்.",
+
+            CUSTOMER_REFUSED:
+                "பார்சல் மறுக்கப்பட்டதாக தெரிவிக்கப்பட்டுள்ளது. இன்னும் பார்சல் வேண்டுமா?",
+
+            COD_NOT_READY:
+                "பணம் தயாராக இல்லை. ஆன்லைன் கட்டணம் அல்லது புதிய டெலிவரி நேரம் வேண்டுமா?",
+
+            FUTURE_DELIVERY_REQUESTED:
+                "எந்த நாள் மற்றும் நேரத்தில் பார்சலை பெற விரும்புகிறீர்கள்?"
+
+        }
+
+    };
+
+
+    const selected = messages[language] || messages.HINGLISH;
+
+
+    return selected[reasonCode] ||
+
+        selected.CUSTOMER_NOT_REACHABLE;
+
+}
+
+// ================= INVALID DETAILS =================
 
 async function invalidDetails({
 
     state,
-
     shipment,
-
     generate,
-
     message,
-
     usage
 
 }) {
@@ -747,6 +885,7 @@ async function invalidDetails({
 
         });
 
+
         return createResult({
 
             state,
@@ -756,6 +895,7 @@ async function invalidDetails({
             usage: mergeUsage(usage, response.usage)
 
         });
+
 
     } catch {
 
@@ -780,23 +920,20 @@ async function invalidDetails({
 }
 
 
-// ==================== REATTEMPT ====================
+// ================= REATTEMPT =================
 
 async function handleReattempt({
 
     state,
-
     ai,
-
     shipment,
-
     generate,
-
     usage
 
 }) {
 
     state = updateActiveIntent(state, "REATTEMPT");
+
 
     state = {
 
@@ -837,13 +974,11 @@ async function handleReattempt({
                 return invalidDetails({
 
                     state,
-
                     shipment,
-
                     generate,
 
                     message:
-                        "Ask for the missing delivery date or slot. Do not confirm yet.",
+                        "Ask for missing delivery date or slot. Do not confirm yet.",
 
                     usage
 
@@ -924,6 +1059,7 @@ async function handleReattempt({
 
         });
 
+
     } catch (error) {
 
         if (!(error instanceof ValidationError)) {
@@ -931,6 +1067,7 @@ async function handleReattempt({
             throw error;
 
         }
+
 
         state = {
 
@@ -946,12 +1083,11 @@ async function handleReattempt({
 
         };
 
+
         return invalidDetails({
 
             state,
-
             shipment,
-
             generate,
 
             message:
@@ -966,35 +1102,212 @@ async function handleReattempt({
 }
 
 
-// ==================== ADDRESS COLLECTION ====================
+// ================= ADDRESS QUESTIONS =================
+
+// Local messages only for private address collection.
+// No AI call is required for these questions.
+
+function addressQuestion(field, language, invalid = false) {
+
+    const messages = {
+
+        ENGLISH: {
+
+            line1:
+                "Please enter your house or flat number and street address.",
+
+            landmark:
+                "Please provide a nearby landmark.",
+
+            city:
+                "Which city should we deliver to?",
+
+            pincode: invalid
+
+                ? "This pincode is invalid or unserviceable. Please enter another 6-digit pincode."
+
+                : "Please enter your 6-digit pincode."
+
+        },
+
+
+        HINGLISH: {
+
+            line1:
+                "Apna house ya flat number aur poora street address batayein.",
+
+            landmark:
+                "Paas ka koi landmark batayein.",
+
+            city:
+                "Delivery kis city mein chahiye?",
+
+            pincode: invalid
+
+                ? "Yeh pincode invalid ya unserviceable hai. Dusra 6-digit pincode batayein."
+
+                : "Apna 6-digit pincode batayein."
+
+        },
+
+
+        HINDI: {
+
+            line1:
+                "कृपया मकान या फ्लैट नंबर और पूरा पता बताएं।",
+
+            landmark:
+                "कृपया पास का कोई पहचान स्थल बताएं।",
+
+            city:
+                "डिलीवरी किस शहर में चाहिए?",
+
+            pincode: invalid
+
+                ? "यह पिन कोड अमान्य है या यहां डिलीवरी उपलब्ध नहीं है। दूसरा पिन कोड बताएं।"
+
+                : "कृपया 6 अंकों का पिन कोड बताएं।"
+
+        },
+
+
+        TAMIL: {
+
+            line1:
+                "வீட்டு எண் மற்றும் முழு தெரு முகவரியை தெரிவிக்கவும்.",
+
+            landmark:
+                "அருகிலுள்ள அடையாளத்தை தெரிவிக்கவும்.",
+
+            city:
+                "எந்த நகரத்தில் டெலிவரி வேண்டும்?",
+
+            pincode: invalid
+
+                ? "இந்த அஞ்சல் குறியீடு செல்லாது அல்லது சேவை இல்லை. வேறு ஆறு இலக்க குறியீட்டை தெரிவிக்கவும்."
+
+                : "ஆறு இலக்க அஞ்சல் குறியீட்டை தெரிவிக்கவும்."
+
+        }
+
+    };
+
+
+    return (messages[language] || messages.HINGLISH)[field];
+
+}
+
+
+// ================= ADDRESS CONFIRMATION =================
+
+function isClearAddressConfirmation(text) {
+
+    const value = text
+
+        .normalize("NFKC")
+
+        .toLowerCase()
+
+        .replace(/[,.!?।]+/g, " ")
+
+        .replace(/\s+/g, " ")
+
+        .trim();
+
+
+    return [
+
+        "yes",
+        "yes correct",
+        "yes please",
+        "correct",
+        "confirm",
+
+        "haan",
+        "ha",
+        "haa",
+        "haan sahi hai",
+        "ha sahi hai",
+        "haa sahi hai",
+        "haan kar do",
+        "ha kar do",
+        "haa krdo",
+
+        "हाँ",
+        "हां",
+        "हाँ सही है",
+        "हां सही है",
+        "हाँ कर दो",
+
+        "ஆம்",
+        "ஆம் சரி",
+        "ஆம் சரியாக உள்ளது"
+
+    ].includes(value);
+
+}
+
+
+// ================= ADDRESS UPDATE =================
 
 async function handleAddress({
 
     state,
-
     text,
-
     shipment,
-
     generate,
-
     apiKey,
-
     checkServiceability,
-
     starting = false,
-
     usage = emptyUsage()
 
 }) {
 
+    const previousStatus = state.status;
+
+
     state = updateActiveIntent(
+        state,
+        "ADDRESS_UPDATE"
+    );
+
+
+    state = updateLanguage(
 
         state,
 
-        "ADDRESS_UPDATE"
+        detectAddressLanguage(
+            text,
+            state.language
+        )
 
     );
+
+
+    let address = {
+
+        ...createAddressState(),
+
+        ...state.collectedData.address
+
+    };
+
+
+    // Reset old address if customer rejects the proposal
+
+    if (
+
+        starting &&
+
+        previousStatus === STATUS.AWAITING_CONFIRMATION &&
+
+        !looksLikeAddressDetails(text)
+
+    ) {
+
+        address = createAddressState();
+
+    }
 
 
     state = {
@@ -1003,27 +1316,45 @@ async function handleAddress({
 
         pendingAction: null,
 
-        status: STATUS.COLLECTING_DETAILS
+        status: STATUS.COLLECTING_DETAILS,
+
+        collectedData: {
+
+            ...state.collectedData,
+
+            address
+
+        }
 
     };
 
 
-    let address = state.collectedData.address;
+    let invalidPincode = false;
 
 
-    if (!starting) {
+    // Collect customer address locally
+
+    if (!starting || looksLikeAddressDetails(text)) {
 
         try {
 
-            const result = collectAddressField(
+            const collected = collectAddressField(
 
                 address,
 
-                text
+                text,
+
+                {
+                    defaultCity: shipment.address?.city
+                }
 
             );
 
-            address = result.address;
+
+            address = collected.address;
+
+            invalidPincode = collected.invalidPincode;
+
 
             state = {
 
@@ -1039,19 +1370,46 @@ async function handleAddress({
 
             };
 
+
         } catch {
 
-            return invalidDetails({
+            const field = getNextAddressField(address) || "line1";
+
+
+            if (!getNextAddressField(address)) {
+
+                state = {
+
+                    ...state,
+
+                    collectedData: {
+
+                        ...state.collectedData,
+
+                        address: {
+
+                            ...address,
+
+                            [field]: null
+
+                        }
+
+                    }
+
+                };
+
+            }
+
+
+            return createResult({
 
                 state,
 
-                shipment,
-
-                generate,
-
-                message: `The provided address field is invalid.
-Ask again for: ${getNextAddressField(address)}.
-Do not request other fields.`,
+                reply: addressQuestion(
+                    field,
+                    state.language,
+                    field === "pincode"
+                ),
 
                 usage
 
@@ -1062,57 +1420,41 @@ Do not request other fields.`,
     }
 
 
+    // Ask for missing address fields
+
     const nextField = getNextAddressField(address);
 
 
     if (nextField) {
 
-        const response = await callAgent({
-
-            state,
-
-            shipment,
-
-            generate,
-
-            mode: "ADDRESS_COLLECTION",
-
-            addressContext: {
-
-                nextField
-
-            },
-
-            instruction:
-                `Ask only for the customer's ${nextField}.`
-
-        });
-
-
         return createResult({
 
             state,
 
-            reply: response.data.reply,
+            reply: addressQuestion(
+                nextField,
+                state.language,
+                invalidPincode
+            ),
 
-            usage: mergeUsage(usage, response.usage)
+            usage
 
         });
 
     }
 
 
+    // Validate complete address and serviceability
+
     try {
 
         validateAddress(address);
 
         await checkServiceability(
-
             address.pincode,
-
             apiKey
-
         );
+
 
     } catch (error) {
 
@@ -1121,9 +1463,7 @@ Do not request other fields.`,
             return handoff({
 
                 state,
-
                 shipment,
-
                 generate,
 
                 reason: "ADDRESS_VALIDATION_FAILED",
@@ -1134,6 +1474,8 @@ Do not request other fields.`,
 
         }
 
+
+        // Ask for a new pincode
 
         state = {
 
@@ -1156,16 +1498,15 @@ Do not request other fields.`,
         };
 
 
-        return invalidDetails({
+        return createResult({
 
             state,
 
-            shipment,
-
-            generate,
-
-            message:
-                "The pincode is invalid or unserviceable. Ask for another pincode.",
+            reply: addressQuestion(
+                "pincode",
+                state.language,
+                true
+            ),
 
             usage
 
@@ -1174,48 +1515,7 @@ Do not request other fields.`,
     }
 
 
-    const response = await callAgent({
-
-        state,
-
-        shipment,
-
-        generate,
-
-        mode: "ADDRESS_CONFIRMATION",
-
-        addressContext: {
-
-            allFieldsCollected: true,
-
-            serviceable: true
-
-        },
-
-        instruction:
-            "Ask the customer to confirm the collected address update."
-
-    });
-
-
-    if (!response.data.reply) {
-
-        return handoff({
-
-            state,
-
-            shipment,
-
-            generate,
-
-            reason: "MISSING_ADDRESS_CONFIRMATION",
-
-            usage: mergeUsage(usage, response.usage)
-
-        });
-
-    }
-
+    // Create pending action after validation
 
     state = setPendingAction(state, {
 
@@ -1226,29 +1526,37 @@ Do not request other fields.`,
     });
 
 
+    // Actual address displayed only by authorized customer route.
+
     return createResult({
 
         state,
 
-        reply: response.data.reply,
+        reply: addressConfirmationPrompt(state.language),
 
-        usage: mergeUsage(usage, response.usage)
+        usage
 
     });
 
 }
 
 
-// ==================== SIMPLE ACTIONS ====================
+// ================= PREPAID AND RTO =================
 
 function proposeAction(state, ai, usage) {
 
-    state = updateActiveIntent(state, ai.intent);
+    state = updateActiveIntent(
+        state,
+        ai.intent
+    );
 
 
     if (
+
         ai.decision !== "REQUEST_CONFIRMATION" ||
+
         !ai.reply
+
     ) {
 
         return createResult({
@@ -1267,7 +1575,9 @@ function proposeAction(state, ai, usage) {
     const payload = ai.intent === "RTO"
 
         ? {
+
             reason: "Customer refused delivery"
+
         }
 
         : {};
@@ -1295,7 +1605,7 @@ function proposeAction(state, ai, usage) {
 }
 
 
-// ==================== APPROVE ACTION ====================
+// ================= APPROVE PENDING ACTION =================
 
 function approveAction(state, ai, usage) {
 
@@ -1369,7 +1679,7 @@ function approveAction(state, ai, usage) {
 }
 
 
-// ==================== MAIN CUSTOMER PROCESSOR ====================
+// ================= MAIN CUSTOMER PROCESSOR =================
 
 export async function processCustomerMessage({
 
@@ -1390,7 +1700,7 @@ export async function processCustomerMessage({
     let usage = emptyUsage();
 
 
-    // 1. Never message an opted-out customer.
+    // Already opted out
 
     if (state.status === STATUS.OPTED_OUT) {
 
@@ -1399,12 +1709,16 @@ export async function processCustomerMessage({
     }
 
 
-    // 2. Validate incoming message.
+    // Validate incoming message
 
     if (
+
         typeof text !== "string" ||
+
         !text.trim() ||
+
         text.length > 2000
+
     ) {
 
         return createResult({ state });
@@ -1415,16 +1729,14 @@ export async function processCustomerMessage({
     text = text.trim();
 
 
-    // 3. STOP is enforced without depending on Gemini.
+    // STOP has highest priority
 
     if (isStopRequest(text)) {
 
         return optOut({
 
             state,
-
             shipment,
-
             generate
 
         });
@@ -1432,7 +1744,7 @@ export async function processCustomerMessage({
     }
 
 
-    // 4. Block duplicate execution and closed conversations.
+    // Block duplicate execution and closed conversations
 
     if (
 
@@ -1446,8 +1758,17 @@ export async function processCustomerMessage({
 
     }
 
+    if (isAbusiveMessage(text)) {
 
-    // 5. Remove expired pending actions.
+        return closeAbusiveConversation(
+            state,
+            text
+        );
+
+    }
+
+
+    // Remove expired action
 
     if (
 
@@ -1464,13 +1785,58 @@ export async function processCustomerMessage({
 
     try {
 
-        // 6. Local private address collection.
+        // ================= ADDRESS BEFORE AI =================
 
-        if (
+        const hasPrivateAddress = looksLikeAddressDetails(text);
+
+
+        const extractedAddress = hasPrivateAddress
+
+            ? extractAddressFields(text).fields
+
+            : {};
+
+
+        const hasConcreteAddress =
+
+            !!extractedAddress.line1 &&
+
+            (
+                !!extractedAddress.pincode ||
+
+                !!extractedAddress.landmark
+            );
+
+
+        const addressContext =
+
+            state.activeIntent === "ADDRESS_UPDATE" ||
+
+            state.reasonCode === "ADDRESS_ISSUE" ||
+
+            hasAddressIntent(text);
+
+
+        const collectingAddress =
 
             state.activeIntent === "ADDRESS_UPDATE" &&
 
-            state.status === STATUS.COLLECTING_DETAILS
+            state.status === STATUS.COLLECTING_DETAILS;
+
+
+        if (
+
+            !isAddressExitRequest(text) &&
+
+            (
+
+                collectingAddress ||
+
+                (hasPrivateAddress && addressContext) ||
+
+                hasConcreteAddress
+
+            )
 
         ) {
 
@@ -1488,15 +1854,10 @@ export async function processCustomerMessage({
             return await handleAddress({
 
                 state,
-
                 text,
-
                 shipment,
-
                 generate,
-
                 apiKey,
-
                 checkServiceability
 
             });
@@ -1504,16 +1865,63 @@ export async function processCustomerMessage({
         }
 
 
-        // 7. Prevent potential raw addresses from entering Gemini.
+        // Confirm address without Gemini
+
+        if (
+
+            state.status === STATUS.AWAITING_CONFIRMATION &&
+
+            state.pendingAction?.intent === "ADDRESS_UPDATE" &&
+
+            !isExpired(state.pendingAction) &&
+
+            isClearAddressConfirmation(text)
+
+        ) {
+
+            validateAddress(
+                state.pendingAction.payload
+            );
+
+
+            state = addHistory(
+
+                state,
+
+                "user",
+
+                sanitizeText(text, shipment)
+
+            );
+
+
+            return createResult({
+
+                state: {
+
+                    ...state,
+
+                    status: STATUS.EXECUTING,
+
+                    updatedAt: new Date()
+
+                },
+
+                action: structuredClone(state.pendingAction)
+
+            });
+
+        }
+
+
+        // Unrecognized private details must not enter Gemini
 
         if (containsPotentialPrivateData(text)) {
 
             return handoff({
 
                 state,
-
                 shipment,
-
                 generate,
 
                 reason: "PRIVATE_INFORMATION_DETECTED"
@@ -1523,7 +1931,7 @@ export async function processCustomerMessage({
         }
 
 
-        // 8. Add sanitized customer message to history.
+        // ================= NORMAL AI PROCESSING =================
 
         state = addHistory(
 
@@ -1536,14 +1944,10 @@ export async function processCustomerMessage({
         );
 
 
-        // 9. Gemini understands the message and generates reply.
-
         const response = await callAgent({
 
             state,
-
             shipment,
-
             generate
 
         });
@@ -1555,24 +1959,19 @@ export async function processCustomerMessage({
 
 
         state = updateLanguage(
-
             state,
-
             ai.language
-
         );
 
 
-        // 10. Handle opt-out.
+        // Opt-out
 
         if (ai.decision === "OPT_OUT") {
 
             return optOut({
 
                 state,
-
                 shipment,
-
                 generate,
 
                 reply: ai.reply,
@@ -1584,7 +1983,7 @@ export async function processCustomerMessage({
         }
 
 
-        // 11. Handle cancellation.
+        // Cancel proposed action
 
         if (ai.decision === "CANCEL") {
 
@@ -1601,7 +2000,7 @@ export async function processCustomerMessage({
         }
 
 
-        // 12. Handle closure.
+        // Abuse or conversation closure
 
         if (ai.decision === "CLOSE") {
 
@@ -1624,7 +2023,7 @@ export async function processCustomerMessage({
         }
 
 
-        // 13. Handle human handoff.
+        // Human handoff
 
         if (ai.decision === "HUMAN_HANDOFF") {
 
@@ -1649,19 +2048,18 @@ export async function processCustomerMessage({
         }
 
 
-        // 14. Approve an existing pending action.
+        // Confirm existing action
 
         if (ai.decision === "CONFIRM") {
 
             const result = approveAction(
 
                 state,
-
                 ai,
-
                 usage
 
             );
+
 
             if (result) {
 
@@ -1675,9 +2073,7 @@ export async function processCustomerMessage({
                 return invalidDetails({
 
                     state,
-
                     shipment,
-
                     generate,
 
                     message:
@@ -1692,7 +2088,7 @@ export async function processCustomerMessage({
         }
 
 
-        // 15. Count unresolved confirmation attempts.
+        // Confirmation attempts
 
         if (
 
@@ -1709,7 +2105,6 @@ export async function processCustomerMessage({
                 ...state,
 
                 confirmationAttempts:
-
                     (state.confirmationAttempts ?? 0) + 1
 
             };
@@ -1726,9 +2121,7 @@ export async function processCustomerMessage({
                 return handoff({
 
                     state,
-
                     shipment,
-
                     generate,
 
                     reason: "CONFIRMATION_ATTEMPTS_EXHAUSTED",
@@ -1755,7 +2148,7 @@ export async function processCustomerMessage({
         }
 
 
-        // 16. Modified instructions invalidate the old action.
+        // Customer changed previous instructions
 
         if (ai.hasChanges && state.pendingAction) {
 
@@ -1769,18 +2162,17 @@ export async function processCustomerMessage({
 
             };
 
+
             if (ai.decision === "CONFIRM") {
 
                 return invalidDetails({
 
                     state,
-
                     shipment,
-
                     generate,
 
                     message:
-                        "The customer changed the action. Ask for the new details and fresh confirmation.",
+                        "The customer changed the action. Ask for new details and fresh confirmation.",
 
                     usage
 
@@ -1791,7 +2183,7 @@ export async function processCustomerMessage({
         }
 
 
-        // 17. Route according to intent.
+        // ================= ACTION ROUTING =================
 
         switch (ai.intent) {
 
@@ -1800,13 +2192,9 @@ export async function processCustomerMessage({
                 return await handleReattempt({
 
                     state,
-
                     ai,
-
                     shipment,
-
                     generate,
-
                     usage
 
                 });
@@ -1817,15 +2205,10 @@ export async function processCustomerMessage({
                 return await handleAddress({
 
                     state,
-
                     text,
-
                     shipment,
-
                     generate,
-
                     apiKey,
-
                     checkServiceability,
 
                     starting: true,
@@ -1836,21 +2219,14 @@ export async function processCustomerMessage({
 
 
             case "PREPAID":
-
             case "RTO":
 
                 return proposeAction(
-
                     state,
-
                     ai,
-
                     usage
-
                 );
 
-
-            case "GENERAL":
 
             default:
 
@@ -1866,16 +2242,16 @@ export async function processCustomerMessage({
 
         }
 
+
     } catch {
 
         console.error("[Agent] Customer processing failed");
 
+
         return handoff({
 
             state,
-
             shipment,
-
             generate,
 
             reason: "AGENT_PROCESSING_FAILED",
