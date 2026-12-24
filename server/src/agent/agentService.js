@@ -1,7 +1,21 @@
 import { randomUUID } from "node:crypto";
 
 import { generateAIResponse } from "./llmClient.js";
-import { buildSystemPrompt } from "./agentPrompt.js";
+
+
+import {
+
+    buildSystemPrompt,
+
+    getBrandPolicy,
+
+    isBrandActionAllowed,
+
+    isBrandLanguageAllowed,
+
+    getBrandHandoffReply
+
+} from "./agentPrompt.js";
 
 import {
     AgentJsonSchema,
@@ -108,6 +122,31 @@ function createResult({
 
 }
 
+function brandHandoff(
+    state,
+    reason,
+    usage = emptyUsage()
+) {
+
+    return createResult({
+
+        state: {
+
+            ...clearPendingAction(state),
+
+            status: STATUS.HUMAN_HANDOFF,
+
+            handoffReason: reason
+
+        },
+
+        reply: getBrandHandoffReply(state.language),
+
+        usage
+
+    });
+
+}
 
 // ================= PII PROTECTION =================
 
@@ -407,12 +446,13 @@ async function callAgent({
 
         },
 
+        brandConfig: state.brandConfig,
+
         addressContext,
 
         mode
 
     });
-
 
     const messages = (state.history ?? []).map(message => ({
 
@@ -671,6 +711,8 @@ export async function startConversation({
 
     shipment = {},
 
+    brandConfig = null,
+
     generate = generateAIResponse
 
 }) {
@@ -678,12 +720,13 @@ export async function startConversation({
     let state = createConversationState({
 
         awb,
-
         reasonCode,
-
         language
 
     });
+
+
+    state.brandConfig = brandConfig;
 
 
     if (optedOut) {
@@ -699,6 +742,41 @@ export async function startConversation({
             }
 
         });
+
+    }
+
+
+    // Prefer Hindi script if configured.
+
+    if (
+
+        brandConfig?.nativeScriptPreferred &&
+
+        ["hi", "hindi"].includes(
+            String(language).toLowerCase()
+        )
+
+    ) {
+
+        state = updateLanguage(state, "HINDI");
+
+    }
+
+
+    // Check supported language.
+
+    if (!isBrandLanguageAllowed(
+        state.language,
+        brandConfig
+    )) {
+
+        return brandHandoff(
+
+            state,
+
+            "LANGUAGE_NOT_SUPPORTED"
+
+        );
 
     }
 
@@ -727,6 +805,24 @@ export async function startConversation({
         );
 
 
+        if (!isBrandLanguageAllowed(
+            state.language,
+            brandConfig
+        )) {
+
+            return brandHandoff(
+
+                state,
+
+                "LANGUAGE_NOT_SUPPORTED",
+
+                response.usage
+
+            );
+
+        }
+
+
         return createResult({
 
             state,
@@ -737,10 +833,27 @@ export async function startConversation({
 
         });
 
-
     } catch {
 
         console.log("[Agent] Using fallback opening");
+
+
+        // Generic fallback must not offer restricted actions.
+
+        if (
+            getBrandPolicy(brandConfig)
+                .allowedIntents.length < 4
+        ) {
+
+            return brandHandoff(
+
+                state,
+
+                "OPENING_GENERATION_FAILED"
+
+            );
+
+        }
 
 
         return createResult({
@@ -1263,7 +1376,51 @@ async function handleAddress({
 
 }) {
 
+    if (!isBrandActionAllowed(
+        "ADDRESS_UPDATE",
+        state.brandConfig
+    )) {
+
+        return brandHandoff(
+
+            state,
+
+            "BRAND_ACTION_NOT_ALLOWED",
+
+            usage
+
+        );
+
+    }
+
+    
+
+// BRAND ADDRESS ACTION CHECK
+
+    if (!isBrandActionAllowed(
+
+        "ADDRESS_UPDATE",
+
+        state.brandConfig
+
+    )) {
+
+        return brandHandoff(
+
+            state,
+
+            "BRAND_ACTION_NOT_ALLOWED",
+
+            usage
+
+        );
+
+    }
+
+
     const previousStatus = state.status;
+
+
 
 
     state = updateActiveIntent(
@@ -1284,9 +1441,36 @@ async function handleAddress({
     );
 
 
+    
+
+// BRAND ADDRESS LANGUAGE CHECK
+
+    if (!isBrandLanguageAllowed(
+
+        state.language,
+
+        state.brandConfig
+
+    )) {
+
+        return brandHandoff(
+
+            state,
+
+            "LANGUAGE_NOT_SUPPORTED",
+
+            usage
+
+        );
+
+    }
+
+
     let address = {
 
         ...createAddressState(),
+
+
 
         ...state.collectedData.address
 
@@ -1879,9 +2063,34 @@ export async function processCustomerMessage({
 
         ) {
 
-            validateAddress(
-                state.pendingAction.payload
-            );
+            
+
+// BRAND ADDRESS CONFIRMATION CHECK
+
+            if (!isBrandActionAllowed(
+
+                "ADDRESS_UPDATE",
+
+                state.brandConfig
+
+            )) {
+
+                return brandHandoff(
+
+                    state,
+
+                    "BRAND_ACTION_NOT_ALLOWED",
+
+                    usage
+
+                );
+
+            }
+
+
+            validateAddress(state.pendingAction.payload);
+
+
 
 
             state = addHistory(
@@ -2048,7 +2257,74 @@ export async function processCustomerMessage({
         }
 
 
+        
+
+// BRAND AI ACTION CHECK
+
+        if (!isBrandLanguageAllowed(
+
+            state.language,
+
+            state.brandConfig
+
+        )) {
+
+            return brandHandoff(
+
+                state,
+
+                "LANGUAGE_NOT_SUPPORTED",
+
+                usage
+
+            );
+
+        }
+
+
+        const deliveryIntents = [
+
+            "REATTEMPT",
+
+            "ADDRESS_UPDATE",
+
+            "PREPAID",
+
+            "RTO"
+
+        ];
+
+
+        if (
+
+            deliveryIntents.includes(ai.intent) &&
+
+            !isBrandActionAllowed(
+
+                ai.intent,
+
+                state.brandConfig
+
+            )
+
+        ) {
+
+            return brandHandoff(
+
+                state,
+
+                "BRAND_ACTION_NOT_ALLOWED",
+
+                usage
+
+            );
+
+        }
+
+
         // Confirm existing action
+
+
 
         if (ai.decision === "CONFIRM") {
 

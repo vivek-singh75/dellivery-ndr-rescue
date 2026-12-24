@@ -1,6 +1,18 @@
 import { randomUUID } from "node:crypto";
 
+
+
 import Conversation from "../models/Conversation.js";
+
+import {
+    getBrandConfig
+} from "../models/BrandConfig.js";
+
+import {
+    getBrandHandoffReply
+} from "../agent/agentPrompt.js";
+
+
 
 import {
     looksLikeAddressDetails,
@@ -861,6 +873,15 @@ export async function startConversation({
 
         // Start existing AI agent
 
+        
+
+const brandConfig = await getBrandConfig(
+
+            conversation.brand
+
+        );
+
+
         const result = await startAgent({
 
             awb: ndr.awb,
@@ -869,9 +890,13 @@ export async function startConversation({
 
             language: conversation.language,
 
-            shipment: privateContext
+            shipment: privateContext,
+
+            brandConfig
 
         });
+
+
 
 
         await saveAgentState({
@@ -1142,6 +1167,15 @@ export async function processCustomerMessage({
             }
 
 
+            
+
+state.brandConfig = await getBrandConfig(
+
+                conversation.brand
+
+            );
+
+
             result = await processAgent({
 
                 state,
@@ -1153,6 +1187,8 @@ export async function processCustomerMessage({
                 apiKey
 
             });
+
+
 
         }
 
@@ -1266,7 +1302,19 @@ export async function processCustomerMessage({
 
             );
 
+        
+
+} else if (execution.status === "BLOCKED") {
+
+            reply = getBrandHandoffReply(
+
+                updatedConversation.language
+
+            );
+
         } else if (execution.success) {
+
+
 
             reply = getSuccessReply(
 

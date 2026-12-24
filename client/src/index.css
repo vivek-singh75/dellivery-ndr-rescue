@@ -5,3 +5,35 @@
 @media(max-width:1350px){.sidebar{width:202px}.main-content{margin-left:202px;width:calc(100% - 202px);padding:25px 20px}.inbox-grid{grid-template-columns:minmax(0,1.35fr) minmax(300px,1fr);gap:12px}.avatar-small{display:none}.metric-card{padding:14px}}
 @media(max-width:1050px){.sidebar{width:185px}.main-content{margin-left:185px;width:calc(100% - 185px)}.inbox-grid{grid-template-columns:1fr}.detail-panel,.empty-panel{display:none}.mobile-detail-active .list-panel{display:none}.mobile-detail-active .detail-panel{display:flex}.mobile-close{display:grid}.chat-link{margin-left:auto}.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.list-panel,.detail-panel{height:620px}.refresh-button{align-self:flex-start}.avatar-small{display:grid}}
 @media(max-width:680px){.sidebar{transform:translateX(-100%);transition:transform .2s;width:226px}.sidebar.mobile-open{transform:translateX(0)}.overlay.show{display:block;position:fixed;inset:0;background:#14272d66;z-index:29}.main-content{margin:0;width:100%;padding:20px 13px}.menu-button{display:grid}.page-header h1{font-size:25px}.page-header p{font-size:11px}.breadcrumb{display:none}.refresh-button{font-size:0;padding:9px}.metric-grid{gap:9px;margin-bottom:19px}.metric-card{padding:11px}.metric-top{font-size:11px}.metric-icon{width:30px;height:30px}.metric-value{font-size:26px}.metric-sub{font-size:10px}.section-heading h2{font-size:15px}.attention-link{font-size:10px}.list-footer{flex-wrap:wrap}.analytics-grid{grid-template-columns:1fr}.customer-page{padding:12px 8px}.phone-chat{height:85vh}.filter-row select{max-width:115px}.page-header{margin-bottom:19px}.list-panel,.detail-panel{height:610px}}
+
+/* Additional conversation statuses */
+
+.status-reminder_sent,
+.status-human_takeover {
+    background: #fff2df;
+    color: #ac771f;
+}
+
+.status-closed_abuse {
+    background: #edf0f2;
+    color: #687d83;
+}
+
+/* Prevent metric overflow */
+
+.metric-value {
+    overflow-wrap: anywhere;
+}
+
+/* Improve mobile customer chat */
+
+@media (max-width: 680px) {
+    .customer-page {
+        min-height: 100dvh;
+    }
+
+    .phone-chat {
+        height: 85dvh;
+        min-height: 0;
+    }
+}

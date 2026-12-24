@@ -1,4 +1,16 @@
+
+
 import {
+    getBrandConfig
+} from "../models/BrandConfig.js";
+
+import {
+    isBrandActionAllowed
+} from "./agentPrompt.js";
+
+import {
+
+
 
     safeScheduleReattempt,
     safeUpdateAddress,
@@ -82,7 +94,113 @@ export async function executeApprovedAction({
     }
 
 
+    
+
+// BRAND ACTION VALIDATION
+
+    if (intent !== "OPT_OUT") {
+
+        let blockedReason = null;
+
+
+        try {
+
+            const brandConfig = await getBrandConfig(
+
+                conversation.brand
+
+            );
+
+
+            if (!isBrandActionAllowed(
+
+                intent,
+
+                brandConfig
+
+            )) {
+
+                blockedReason = "BRAND_ACTION_NOT_ALLOWED";
+
+            }
+
+        } catch {
+
+            blockedReason = "BRAND_POLICY_UNAVAILABLE";
+
+        }
+
+
+        if (blockedReason) {
+
+            await updateConversation(
+
+                conversationId,
+
+                apiKey,
+
+                {
+
+                    status: "HUMAN_HANDOFF",
+
+                    writeBackStatus: "SKIPPED",
+
+                    pendingAction: null,
+
+                    activeIntent: null,
+
+                    collectedData: {},
+
+                    confirmationAttempts: 0,
+
+                    nextReminderAt: null
+
+                }
+
+            );
+
+
+            await addTimelineEvent({
+
+                conversationId,
+
+                apiKey,
+
+                type: "HUMAN_HANDOFF",
+
+                safePayload: {
+
+                    reason: blockedReason,
+
+                    intent,
+
+                    operationId
+
+                }
+
+            });
+
+
+            return {
+
+                success: false,
+
+                status: "BLOCKED",
+
+                reason: blockedReason,
+
+                intent
+
+            };
+
+        }
+
+    }
+
+
     // Suppress further outreach immediately for STOP
+
+
 
     if (intent === "OPT_OUT") {
 

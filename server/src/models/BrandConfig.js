@@ -23,3 +23,22 @@ const BrandConfigSchema = new mongoose.Schema(
 );
 
 export default mongoose.model("BrandConfig", BrandConfigSchema);
+
+
+export async function getBrandConfig(brand) {
+
+    if (!brand) {
+
+        return null;
+
+    }
+
+    return mongoose.model("BrandConfig")
+
+        .findOne({ brand })
+
+        .select("tone allowedActions languages nativeScriptPreferred")
+
+        .lean();
+
+}

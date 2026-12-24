@@ -1,12 +1,115 @@
+const ACTION_MAP = {
+
+    RESCHEDULE_SLOT: "REATTEMPT",
+
+    ADDRESS_UPDATE: "ADDRESS_UPDATE",
+
+    SWITCH_PREPAID: "PREPAID",
+
+    RTO_CONFIRMED: "RTO"
+
+};
+
+
+const LANGUAGES = [
+    "en",
+    "hi",
+    "hinglish",
+    "ta"
+];
+
+
+const TONES = {
+
+    polite_concise: "Keep responses polite and concise.",
+
+    friendly: "Use a friendly and conversational tone.",
+
+    formal: "Use a professional and formal tone.",
+
+    empathetic: "Acknowledge customer inconvenience with empathy."
+
+};
+
+
+// ==================== BRAND POLICY ====================
+
+export function getBrandPolicy(config = null) {
+
+    const allowedActions = Array.isArray(config?.allowedActions)
+
+        ? config.allowedActions
+
+        : Object.keys(ACTION_MAP);
+
+
+    const allowedIntents = allowedActions
+
+        .filter(action => Object.hasOwn(ACTION_MAP, action))
+
+        .map(action => ACTION_MAP[action]);
+
+
+    const languages = Array.isArray(config?.languages)
+
+        ? config.languages.filter(
+            language => LANGUAGES.includes(language)
+        )
+
+        : LANGUAGES;
+
+
+    return {
+
+        tone: Object.hasOwn(TONES, config?.tone)
+
+            ? TONES[config.tone]
+
+            : TONES.polite_concise,
+
+        allowedIntents,
+
+        languages,
+
+        nativeScriptPreferred:
+            config?.nativeScriptPreferred === true
+
+    };
+
+}
+
+
+// ==================== ACTION PERMISSION ====================
+
+export function isBrandActionAllowed(intent, config) {
+
+    // Legal opt-out must always be available.
+
+    if (intent === "OPT_OUT") {
+
+        return true;
+
+    }
+
+    const policy = getBrandPolicy(config);
+
+    return policy.allowedIntents.includes(intent);
+
+}
+
+
+// ==================== BASE PROMPT ====================
+
 const BASE_PROMPT = `
+
 You are Dellivery's customer support agent.
 
 Your goal is to resolve failed deliveries through natural
 and helpful customer conversations.
 
 LANGUAGE:
-- Respond in the customer's preferred language.
-- Support English, Hindi, Hinglish and Tamil.
+- Respond in the customer's preferred language when supported.
+- Support English, Hindi, Hinglish and Tamil according to brand policy.
 - Adapt to the language of the latest customer message.
 - Understand informal spelling and typing mistakes.
 - Keep replies short, natural and polite.
@@ -111,45 +214,101 @@ OUTPUT:
 Return only the required JSON object.
 Use null for unavailable data.
 For an approved action, reply may be null.
+
 `;
 
+
+// ==================== REASON PROMPTS ====================
 
 const REASON_PROMPTS = {
 
     CUSTOMER_NOT_REACHABLE: `
+
 The customer could not be contacted during delivery.
 Ask when the customer will be available.
 Help arrange a suitable delivery date and slot.
+
 `,
 
     ADDRESS_ISSUE: `
+
 Delivery failed because of an address issue.
 Help the customer correct the delivery address.
 Use the local address collection workflow.
+
 `,
 
     CUSTOMER_REFUSED: `
+
 The customer previously refused delivery.
 Understand why the customer refused.
 Offer a supported solution if appropriate.
 If the customer does not want the order,
 propose RTO and request confirmation.
+
 `,
 
     COD_NOT_READY: `
+
 The customer was not ready with COD payment.
 Offer prepaid conversion or a new delivery slot.
 Never offer a discount.
+
 `,
 
     FUTURE_DELIVERY_REQUESTED: `
+
 The customer requested delivery at a later time.
 Collect the preferred date and delivery slot.
 Request confirmation before scheduling.
+
 `
 
 };
 
+
+// ==================== BRAND PROMPT ====================
+
+function buildBrandPrompt(config) {
+
+    const policy = getBrandPolicy(config);
+
+    return `
+
+BRAND POLICY:
+
+Tone:
+${policy.tone}
+
+Allowed delivery intents:
+${policy.allowedIntents.join(", ") || "NONE"}
+
+Supported languages:
+${policy.languages.join(", ") || "NONE"}
+
+Native script preferred:
+${policy.nativeScriptPreferred ? "YES" : "NO"}
+
+BRAND RULES:
+- Only propose, collect details for, or confirm allowed delivery intents.
+- If the requested action is not allowed, explain briefly
+  and use HUMAN_HANDOFF.
+- Brand restrictions override reason-specific action suggestions.
+- If the customer needs an unsupported language,
+  offer human assistance.
+- If native script is preferred, use Devanagari for Hindi
+  and Tamil script for Tamil.
+- Keep Hinglish in Roman script.
+- OPT_OUT, CLOSE and HUMAN_HANDOFF remain available
+  regardless of delivery action restrictions.
+- Brand preferences must never override safety rules.
+
+`;
+
+}
+
+
+// ==================== BUILD SYSTEM PROMPT ====================
 
 export function buildSystemPrompt({
 
@@ -169,21 +328,30 @@ export function buildSystemPrompt({
 
     addressContext = null,
 
+    brandConfig = null,
+
     mode = "CHAT"
 
 }) {
 
     const specificPrompt = Object.hasOwn(
+
         REASON_PROMPTS,
+
         reasonCode
+
     )
+
         ? REASON_PROMPTS[reasonCode]
+
         : "Understand and resolve the failed delivery.";
 
 
     return `
 
 ${BASE_PROMPT}
+
+${buildBrandPrompt(brandConfig)}
 
 REASON-SPECIFIC INSTRUCTIONS:
 
@@ -216,7 +384,7 @@ MODE INSTRUCTIONS:
 
 OPENING:
 Generate the first customer outreach message according
-to reason code and preferred language.
+to reason code, preferred language and brand policy.
 Use decision REPLY.
 Do not propose an action without customer input.
 
@@ -245,4 +413,67 @@ Generate a short final acknowledgement that future
 messages will stop.
 
 `;
+
+}
+
+
+export function isBrandLanguageAllowed(language, config) {
+
+    const languageMap = {
+
+        ENGLISH: "en",
+
+        HINDI: "hi",
+
+        HINGLISH: "hinglish",
+
+        TAMIL: "ta"
+
+    };
+
+    const code =
+        languageMap[String(language).toUpperCase()] ||
+        String(language).toLowerCase();
+
+    return getBrandPolicy(config).languages.includes(code);
+
+}
+
+
+export function getBrandHandoffReply(language) {
+
+    const replies = {
+
+        ENGLISH:
+            "Our support team will help you with this request.",
+
+        HINGLISH:
+            "Is request mein hamari support team aapki madad karegi.",
+
+        HINDI:
+            "इस अनुरोध में हमारी सहायता टीम आपकी मदद करेगी।",
+
+        TAMIL:
+            "இந்த கோரிக்கைக்கு எங்கள் உதவிக் குழு உங்களுக்கு உதவும்."
+
+    };
+
+    const mapping = {
+
+        en: "ENGLISH",
+
+        hi: "HINDI",
+
+        hinglish: "HINGLISH",
+
+        ta: "TAMIL"
+
+    };
+
+    const key =
+        mapping[String(language).toLowerCase()] ||
+        String(language).toUpperCase();
+
+    return replies[key] || replies.HINGLISH;
+
 }

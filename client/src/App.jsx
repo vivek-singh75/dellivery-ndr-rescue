@@ -1,6 +1,19 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import { Routes, Route, Link, NavLink, useParams } from "react-router-dom";
-import CustomerSimulator from "./pages/CustomerSimulator.jsx";
+import {
+    useState,
+    useEffect,
+    useMemo,
+    useRef,
+    useCallback
+} from "react";
+
+import {
+    Routes,
+    Route,
+    Link,
+    NavLink,
+    useParams
+} from "react-router-dom";
+
 import {
     Package,
     MessageSquare,
@@ -22,858 +35,2280 @@ import {
     Inbox,
     ChevronRight,
     ArrowLeft,
-    SlidersHorizontal,
+    SlidersHorizontal
 } from "lucide-react";
+
+import CustomerSimulator from "./pages/CustomerSimulator.jsx";
+
 import {
     demoMode,
     listConversations,
+    getMetrics,
     getConversation,
     takeover,
     sendOpsMessage,
-    sendCustomerMessage,
+    sendCustomerMessage
 } from "./services/api";
-import { reasonNames, statusNames, terminal } from "./services/demoData";
-import { Avatar, Status, Reason, Messages, Timeline, relative } from "./components/Shared";
+
+import {
+    reasonNames,
+    statusNames,
+    terminal
+} from "./services/demoData";
+
+import {
+    Avatar,
+    Status,
+    Reason,
+    Messages,
+    Timeline,
+    relative
+} from "./components/Shared";
+
+
+// ==================== LOGO ====================
 
 function Logo() {
+
     return (
         <div className="brand">
+
             <div className="brand-mark">
                 <Package size={23} strokeWidth={2.2} />
             </div>
+
             <div>
                 <strong>
                     dellivery<span>.</span>
                 </strong>
+
                 <small>NDR RESCUE</small>
             </div>
+
         </div>
     );
+
 }
 
-// Load and refresh live conversations
+
+// ==================== FETCH DATA ====================
+
 function useConversations() {
+
     const [rows, setRows] = useState([]);
+    const [metricsData, setMetricsData] = useState(null);
+    const [metricsError, setMetricsError] = useState("");
+
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
+
     const refresh = useCallback(async () => {
+
         try {
-            const result = await listConversations();
-            setRows(Array.isArray(result) ? result : result.conversations || []);
-            setError("");
-        } catch (e) {
-            setError(e.message);
+
+            const [conversationsResult, metricsResult] =
+                await Promise.allSettled([
+                    listConversations(),
+                    getMetrics()
+                ]);
+
+            if (conversationsResult.status === "fulfilled") {
+
+                const result = conversationsResult.value;
+
+                setRows(
+                    Array.isArray(result)
+                        ? result
+                        : result.conversations || []
+                );
+
+                setError("");
+
+            } else {
+
+                setError(conversationsResult.reason.message);
+
+            }
+
+            if (metricsResult.status === "fulfilled") {
+
+                setMetricsData(metricsResult.value);
+                setMetricsError("");
+
+            } else {
+
+                setMetricsData(null);
+                setMetricsError(metricsResult.reason.message);
+
+            }
+
         } finally {
+
             setLoading(false);
+
         }
+
     }, []);
+
+
     useEffect(() => {
+
         refresh();
+
         const timer = setInterval(refresh, 10000);
-        const sync = () => refresh();
-        window.addEventListener("storage", sync);
-        return () => {
-            clearInterval(timer);
-            window.removeEventListener("storage", sync);
-        };
+
+        return () => clearInterval(timer);
+
     }, [refresh]);
-    return { rows, loading, error, refresh };
+
+
+    return {
+        rows,
+        metricsData,
+        metricsError,
+        loading,
+        error,
+        refresh
+    };
+
 }
 
-// Dashboard navigation
+
+// ==================== SIDEBAR ====================
+
 function Sidebar({ open, onClose, previewId }) {
+
     return (
+
         <>
-            <div className={"overlay " + (open ? "show" : "")} onClick={onClose} />
-            <aside className={"sidebar " + (open ? "mobile-open" : "")}>
+
+            <div
+                className={"overlay " + (open ? "show" : "")}
+                onClick={onClose}
+            />
+
+            <aside
+                className={"sidebar " + (open ? "mobile-open" : "")}
+            >
+
                 <Logo />
-                <div className="workspace-label">WORKSPACE</div>
+
+                <div className="workspace-label">
+                    WORKSPACE
+                </div>
+
                 <nav>
+
                     <NavLink to="/" end onClick={onClose}>
-                        <Inbox size={19} /> NDR Inbox
+
+                        <Inbox size={19} />
+                        NDR Inbox
+
                     </NavLink>
+
+
                     <NavLink to="/analytics" onClick={onClose}>
-                        <ChartNoAxesCombined size={19} /> Analytics
+
+                        <ChartNoAxesCombined size={19} />
+                        Analytics
+
                     </NavLink>
+
+
+                    <NavLink to="/simulator" onClick={onClose}>
+
+                        <MessageSquare size={19} />
+                        Customer Inbox
+
+                    </NavLink>
+
+
                     {previewId && (
-                        <Link to={"/chat/" + previewId} onClick={onClose}>
-                            <MessageSquare size={19} /> Customer chat{" "}
-                            <ExternalLink size={13} className="ml-auto opacity-50" />
+
+                        <Link
+                            to={`/chat/${encodeURIComponent(previewId)}`}
+                            onClick={onClose}
+                        >
+
+                            <MessageSquare size={19} />
+
+                            Customer chat
+
+                            <ExternalLink
+                                size={13}
+                                className="ml-auto opacity-50"
+                            />
+
                         </Link>
+
                     )}
+
                 </nav>
+
+
                 <div className="sidebar-bottom">
+
                     <div className="connection">
+
                         <span className="online-dot" />
+
                         <div>
-                            <strong>{demoMode ? "Demo workspace" : "API workspace"}</strong>
+
+                            <strong>
+                                {demoMode
+                                    ? "Demo workspace"
+                                    : "API workspace"}
+                            </strong>
+
                             <small>
-                                {demoMode ? "Sample data · TMS offline" : "Backend configured"}
+
+                                {demoMode
+                                    ? "Sample data · TMS offline"
+                                    : "Backend configured"}
+
                             </small>
+
                         </div>
+
                     </div>
+
+
                     <div className="profile">
+
                         <Avatar name="NDR Desk" />
+
                         <div>
                             <strong>NDR Desk</strong>
                             <small>Operations</small>
                         </div>
+
                     </div>
+
                 </div>
+
             </aside>
+
         </>
+
     );
+
 }
 
-// Calculate the dashboard metrics
-function metrics(rows) {
-    const contacted = rows.filter((c) => c.contacted).length;
-    const resolved = rows.filter(
-        (c) => terminal.includes(c.status) && c.status !== "OPTED_OUT" && c.status !== "CLOSED",
-    ).length;
-    const rescued = rows.filter((c) => c.status === "RESOLVED").length;
-    const times = rows
-        .filter((c) => c.resolvedAt && ["RESOLVED", "RTO"].includes(c.status))
-        .map((c) => (new Date(c.resolvedAt) - new Date(c.createdAt)) / 60000)
-        .filter((v) => v >= 0)
-        .sort((a, b) => a - b);
-    const median = times.length
-        ? (times[Math.floor((times.length - 1) / 2)] + times[Math.ceil((times.length - 1) / 2)]) / 2
-        : null;
-    return {
-        contacted,
-        resolved,
-        rescued,
-        percent: contacted ? Math.round((100 * rescued) / contacted) : 0,
-        median,
-        attention: rows.filter((c) => c.status === "HUMAN_HANDOFF").length,
-    };
-}
-function Metrics({ rows }) {
-    const m = metrics(rows);
+
+// ==================== DASHBOARD METRICS ====================
+
+function Metrics({ data, error }) {
+
     const list = [
+
         {
             name: "Contacted",
-            val: m.contacted,
+            val: data?.contacted ?? "—",
             sub: "Opening messages recorded",
             icon: UsersRound,
-            class: "blue",
+            color: "blue"
         },
+
         {
             name: "Resolved",
-            val: m.resolved,
+            val: data?.resolved ?? "—",
             sub: "Rescue or confirmed RTO",
             icon: CheckCircle2,
-            class: "green",
+            color: "green"
         },
+
         {
             name: "Rescued",
-            val: m.percent + "%",
-            sub: m.rescued + " of " + m.contacted + " contacted",
+
+            val: data
+                ? `${data.rescuedPercentage}%`
+                : "—",
+
+            sub: data
+                ? `${data.rescued} of ${data.contacted} contacted`
+                : "Rescue actions completed",
+
             icon: ArrowUpRight,
-            class: "teal",
+            color: "teal"
         },
+
         {
             name: "Median resolution",
-            val: m.median === null ? "—" : Math.round(m.median) + "m",
+
+            val: data?.medianResolutionMinutes != null
+                ? `${data.medianResolutionMinutes.toFixed(2)}m`
+                : "—",
+
             sub: "Pilot target: under 2h",
+
             icon: Clock3,
-            class: "amber",
-        },
+            color: "amber"
+        }
+
     ];
+
+
     return (
-        <div className="metric-grid">
-            {list.map(({ name, val, sub, icon: Icon, class: color }) => (
-                <div className="metric-card" key={name}>
-                    <div className="metric-top">
-                        <span>{name}</span>
-                        <span className={"metric-icon " + color}>
-                            <Icon size={19} />
-                        </span>
-                    </div>
-                    <div className="metric-value">{val}</div>
-                    <div className="metric-sub">{sub}</div>
+
+        <>
+
+            {error && (
+
+                <div className="alert" role="alert">
+
+                    Metrics unavailable: {error}
+
                 </div>
-            ))}
-        </div>
+
+            )}
+
+
+            <div className="metric-grid">
+
+                {list.map(({ name, val, sub, icon: Icon, color }) => (
+
+                    <div className="metric-card" key={name}>
+
+                        <div className="metric-top">
+
+                            <span>{name}</span>
+
+                            <span className={`metric-icon ${color}`}>
+
+                                <Icon size={19} />
+
+                            </span>
+
+                        </div>
+
+                        <div className="metric-value">
+
+                            {val}
+
+                        </div>
+
+                        <div className="metric-sub">
+
+                            {sub}
+
+                        </div>
+
+                    </div>
+
+                ))}
+
+            </div>
+
+        </>
+
     );
+
 }
 
+
+// ==================== HEADER ====================
+
 function Header({ title, subtitle, refresh, onMenu }) {
+
     return (
+
         <header className="page-header">
+
             <div className="flex items-start gap-3">
+
                 <button
                     className="icon-button menu-button"
                     aria-label="Open navigation"
                     onClick={onMenu}
                 >
+
                     <Menu size={22} />
+
                 </button>
+
+
                 <div>
+
                     <div className="breadcrumb">
-                        Operations <ChevronRight size={13} /> {title}
+
+                        Operations
+
+                        <ChevronRight size={13} />
+
+                        {title}
+
                     </div>
+
                     <h1>{title}</h1>
+
                     <p>{subtitle}</p>
+
                 </div>
+
             </div>
-            <button className="button secondary refresh-button" onClick={refresh}>
-                <RefreshCw size={16} /> Refresh
+
+
+            <button
+                className="button secondary refresh-button"
+                onClick={refresh}
+            >
+
+                <RefreshCw size={16} />
+
+                Refresh
+
             </button>
+
         </header>
+
     );
+
 }
 
-// Conversation details and human takeover
-function ConversationPanel({ conversation, onChange, onClose }) {
+
+// ==================== CONVERSATION PANEL ====================
+
+function ConversationPanel({
+    conversation,
+    onChange,
+    onClose
+}) {
+
     const [tab, setTab] = useState("chat");
     const [draft, setDraft] = useState("");
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
+
     const bottom = useRef(null);
+
+
     useEffect(() => {
+
         setTab("chat");
         setDraft("");
         setError("");
+
     }, [conversation?.id]);
+
+
     useEffect(() => {
-        bottom.current?.scrollIntoView({ block: "nearest" });
+
+        bottom.current?.scrollIntoView({
+            block: "nearest"
+        });
+
     }, [conversation?.messages?.length, tab]);
-    if (!conversation)
+
+
+    if (!conversation) {
+
         return (
+
             <div className="panel empty-panel">
+
                 <MessageSquare size={35} />
+
                 <h3>Select a shipment</h3>
-                <p>View the conversation and shipment timeline here.</p>
+
+                <p>
+                    View the conversation and shipment timeline here.
+                </p>
+
             </div>
+
         );
-    const closed = conversation.optOut || terminal.includes(conversation.status);
+
+    }
+
+
+    const closed =
+        conversation.optOut ||
+        terminal.includes(conversation.status);
+
+
     async function action(fn) {
+
         setBusy(true);
         setError("");
+
         try {
+
             await fn();
+
             await onChange();
-        } catch (e) {
-            setError(e.message);
+
+        } catch (error) {
+
+            setError(error.message);
+
         } finally {
+
             setBusy(false);
+
         }
+
     }
-    async function submit(e) {
-        e.preventDefault();
-        if (!draft.trim() || busy) return;
+
+
+    async function submit(event) {
+
+        event.preventDefault();
+
+        if (!draft.trim() || busy) {
+            return;
+        }
+
         await action(async () => {
-            await sendOpsMessage(conversation.id, draft.trim());
+
+            await sendOpsMessage(
+                conversation.id,
+                draft.trim()
+            );
+
             setDraft("");
+
         });
+
     }
+
+
     return (
+
         <section className="panel detail-panel">
+
+            {/* Header */}
+
             <div className="detail-header">
+
                 <div className="flex items-center gap-3 min-w-0">
+
                     <Avatar name={conversation.customer} />
+
                     <div className="min-w-0">
-                        <strong>{conversation.customer || "Customer"}</strong>
+
+                        <strong>
+                            {conversation.customer || "Customer"}
+                        </strong>
+
                         <div className="detail-meta">
+
                             {conversation.awb} · {conversation.language}
+
                         </div>
+
                     </div>
+
                 </div>
+
+
                 <button
                     className="icon-button mobile-close"
                     aria-label="Close conversation"
                     onClick={onClose}
                 >
+
                     <X size={20} />
+
                 </button>
-                <Link
-                    className="icon-button chat-link"
-                    title="Open customer chat"
-                    to={"/chat/" + (conversation.customerToken || conversation.id)}
-                >
-                    <ExternalLink size={17} />
-                </Link>
+
+
+                {conversation.customerToken && (
+
+                    <Link
+                        className="icon-button chat-link"
+                        title="Open customer chat"
+                        to={`/chat/${encodeURIComponent(
+                            conversation.customerToken
+                        )}`}
+                    >
+
+                        <ExternalLink size={17} />
+
+                    </Link>
+
+                )}
+
             </div>
+
+
+            {/* Shipment details */}
+
             <div className="shipment-strip">
+
                 <div>
+
                     <small>Brand</small>
+
                     <strong>{conversation.brand}</strong>
+
                 </div>
+
+
                 <div>
+
                     <small>Payment</small>
+
                     <strong>
-                        {conversation.paymentMode}{" "}
-                        <span className="muted">₹{conversation.amount}</span>
+
+                        {conversation.paymentMode}
+
+                        <span className="muted">
+                            {" "}₹{conversation.amount}
+                        </span>
+
                     </strong>
+
                 </div>
+
+
                 <div>
+
                     <small>Attempt</small>
+
                     <strong>#{conversation.attempt}</strong>
+
                 </div>
+
             </div>
+
+
+            {/* Status */}
+
             <div className="detail-status">
+
                 <Status value={conversation.status} />
+
                 <span className="owner">
+
                     <span className="online-dot" />
+
                     {conversation.owner === "human"
+
                         ? "Human managed"
+
                         : conversation.status === "HUMAN_HANDOFF"
-                          ? "Waiting for operator"
-                          : "AI managed"}
+
+                            ? "Waiting for operator"
+
+                            : "AI managed"
+
+                    }
+
                 </span>
+
             </div>
+
+
+            {/* Tabs */}
+
             <div className="detail-tabs">
+
                 {[
                     ["chat", "Conversation"],
-                    ["timeline", "Timeline"],
+                    ["timeline", "Timeline"]
                 ].map(([key, label]) => (
+
                     <button
+
                         key={key}
+
                         className={tab === key ? "selected" : ""}
+
                         onClick={() => setTab(key)}
+
                     >
+
                         {label}
-                        {key === "chat" && <span>{conversation.messages?.length || 0}</span>}
+
+                        {key === "chat" && (
+
+                            <span>
+                                {conversation.messages?.length || 0}
+                            </span>
+
+                        )}
+
                     </button>
+
                 ))}
+
             </div>
+
+
+            {/* Messages and timeline */}
+
             {tab === "chat" ? (
+
                 <div className="conversation-scroll">
+
                     <div className="conversation-date">
+
                         Customer conversation ·{" "}
-                        {new Date(conversation.createdAt).toLocaleDateString("en-IN", {
+
+                        {new Date(
+                            conversation.createdAt
+                        ).toLocaleDateString("en-IN", {
+
                             day: "numeric",
-                            month: "short",
+                            month: "short"
+
                         })}
+
                     </div>
+
                     <Messages messages={conversation.messages} />
+
                     <div ref={bottom} />
+
                 </div>
+
             ) : (
+
                 <div className="conversation-scroll timeline-scroll">
+
                     <Timeline items={conversation.timeline} />
+
                 </div>
+
             )}
+
+
+            {/* Footer */}
+
             <div className="detail-footer">
+
                 {error && (
+
                     <p className="error-text" role="alert">
+
                         {error}
+
                     </p>
+
                 )}
+
+
                 {closed ? (
+
                     <div className="footer-note">
-                        <ShieldCheck size={17} /> Conversation closed. Messaging disabled.
+
+                        <ShieldCheck size={17} />
+
+                        Conversation closed. Messaging disabled.
+
                     </div>
+
                 ) : conversation.status === "EXECUTING" ? (
+
                     <div className="footer-note">
-                        <Clock3 size={17} /> TMS operation pending. Please wait.
+
+                        <Clock3 size={17} />
+
+                        TMS operation pending. Please wait.
+
                     </div>
+
                 ) : conversation.owner === "human" ? (
+
                     <>
-                        <form onSubmit={submit} className="compose">
+
+                        <form
+                            onSubmit={submit}
+                            className="compose"
+                        >
+
                             <input
+
                                 aria-label="Operator message"
+
                                 placeholder="Type a message..."
+
                                 value={draft}
-                                onChange={(e) => setDraft(e.target.value)}
+
+                                onChange={e => setDraft(e.target.value)}
+
                                 disabled={busy}
+
                             />
+
                             <button
+
                                 disabled={!draft.trim() || busy}
+
                                 title="Send message"
+
                                 className="send-button"
+
                             >
+
                                 <Send size={18} />
+
                             </button>
+
                         </form>
+
+
                         <button
+
                             className="button secondary w-full"
+
                             disabled={busy}
-                            onClick={() => action(() => takeover(conversation.id, "ai"))}
+
+                            onClick={() => action(
+                                () => takeover(conversation.id, "ai")
+                            )}
+
                         >
-                            <Bot size={16} /> Return to AI
+
+                            <Bot size={16} />
+
+                            Return to AI
+
                         </button>
+
                     </>
+
                 ) : (
+
                     <>
+
                         <div className="footer-note">
-                            <Bot size={17} /> AI is handling this conversation.
+
+                            <Bot size={17} />
+
+                            {conversation.status === "HUMAN_HANDOFF"
+                                ? "Waiting for an operator."
+                                : "AI is handling this conversation."}
+
                         </div>
+
+
                         <button
+
                             className="button primary w-full"
+
                             disabled={busy}
-                            onClick={() => action(() => takeover(conversation.id, "human"))}
+
+                            onClick={() => action(
+                                () => takeover(conversation.id, "human")
+                            )}
+
                         >
-                            <UserRound size={16} /> Take over conversation
+
+                            <UserRound size={16} />
+
+                            Take over conversation
+
                         </button>
+
                     </>
+
                 )}
+
             </div>
+
         </section>
+
     );
+
 }
 
-// NDR inbox and shipment filters
-function InboxPage({ rows, loading, error, refresh, onMenu, selected, setSelected }) {
+
+// ==================== NDR INBOX ====================
+
+function InboxPage({
+
+    rows,
+    metricsData,
+    metricsError,
+    loading,
+    error,
+    refresh,
+    onMenu,
+    selected,
+    setSelected
+
+}) {
+
     const [search, setSearch] = useState("");
     const [status, setStatus] = useState("all");
     const [reason, setReason] = useState("all");
     const [brand, setBrand] = useState("all");
     const [mobileDetail, setMobileDetail] = useState(false);
-    const shown = useMemo(
-        () =>
-            rows
-                .filter(
-                    (c) =>
-                        (status === "all" ||
-                            (status === "open"
-                                ? !terminal.includes(c.status)
-                                : c.status === status)) &&
-                        (reason === "all" || c.reasonCode === reason) &&
-                        (brand === "all" || c.brand === brand) &&
-                        [c.awb, c.customer, c.brand].some((v) =>
-                            String(v || "")
-                                .toLowerCase()
-                                .includes(search.toLowerCase().trim()),
-                        ),
+
+
+    const shown = useMemo(() => {
+
+        return rows
+
+            .filter(c =>
+
+                (
+                    status === "all" ||
+
+                    (
+                        status === "open"
+
+                            ? !terminal.includes(c.status)
+
+                            : c.status === status
+                    )
+                ) &&
+
+                (reason === "all" || c.reasonCode === reason) &&
+
+                (brand === "all" || c.brand === brand) &&
+
+                [c.awb, c.customer, c.brand].some(value =>
+
+                    String(value || "")
+
+                        .toLowerCase()
+
+                        .includes(search.toLowerCase().trim())
+
                 )
-                .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)),
-        [rows, status, reason, brand, search],
-    );
-    const current = shown.find((c) => c.id === selected) || shown[0];
+
+            )
+
+            .sort((a, b) =>
+
+                new Date(b.updatedAt) - new Date(a.updatedAt)
+
+            );
+
+    }, [rows, status, reason, brand, search]);
+
+
+    const current =
+        shown.find(c => c.id === selected) || shown[0];
+
+
+    const attentionCount = rows.filter(
+
+        c => c.status === "HUMAN_HANDOFF"
+
+    ).length;
+
+
     return (
+
         <>
+
             <Header
+
                 title="NDR Inbox"
+
                 subtitle="Monitor failed deliveries and manage customer conversations."
+
                 refresh={refresh}
+
                 onMenu={onMenu}
+
             />
-            <Metrics rows={rows} />
+
+
+            <Metrics
+                data={metricsData}
+                error={metricsError}
+            />
+
+
             {error && (
+
                 <div className="alert" role="alert">
-                    <TriangleAlert size={17} /> {error} <button onClick={refresh}>Retry</button>
+
+                    <TriangleAlert size={17} />
+
+                    {error}
+
+                    <button onClick={refresh}>
+
+                        Retry
+
+                    </button>
+
                 </div>
+
             )}
+
+
             <div className="section-heading">
+
                 <h2>
+
                     Conversations <span>{rows.length}</span>
+
                 </h2>
-                <button className="attention-link" onClick={() => setStatus("HUMAN_HANDOFF")}>
+
+
+                <button
+
+                    className="attention-link"
+
+                    onClick={() => setStatus("HUMAN_HANDOFF")}
+
+                >
+
                     <TriangleAlert size={15} />
-                    {metrics(rows).attention} need attention
+
+                    {attentionCount} need attention
+
                 </button>
+
             </div>
-            <div className={"inbox-grid " + (mobileDetail ? "mobile-detail-active" : "")}>
+
+
+            <div className={
+                "inbox-grid " +
+                (mobileDetail ? "mobile-detail-active" : "")
+            }>
+
                 <section className="panel list-panel">
+
+                    {/* Filters */}
+
                     <div className="filters">
+
                         <div className="search-box">
+
                             <Search size={18} />
+
                             <input
+
                                 placeholder="Search AWB, customer or brand"
+
                                 value={search}
-                                onChange={(e) => setSearch(e.target.value)}
+
+                                onChange={e => setSearch(e.target.value)}
+
                             />
+
+
                             {search && (
-                                <button aria-label="Clear search" onClick={() => setSearch("")}>
+
+                                <button
+
+                                    aria-label="Clear search"
+
+                                    onClick={() => setSearch("")}
+
+                                >
+
                                     <X size={15} />
+
                                 </button>
+
                             )}
+
                         </div>
+
+
                         <div className="filter-row">
+
                             <label>
+
                                 <SlidersHorizontal size={15} />
+
                                 <select
+
                                     aria-label="Filter status"
+
                                     value={status}
-                                    onChange={(e) => setStatus(e.target.value)}
+
+                                    onChange={e => setStatus(e.target.value)}
+
                                 >
-                                    <option value="all">All statuses</option>
-                                    <option value="open">Open only</option>
-                                    {Object.entries(statusNames).map(([v, label]) => (
-                                        <option key={v} value={v}>
-                                            {label}
-                                        </option>
-                                    ))}
+
+                                    <option value="all">
+                                        All statuses
+                                    </option>
+
+                                    <option value="open">
+                                        Open only
+                                    </option>
+
+
+                                    {Object.entries(statusNames).map(
+
+                                        ([value, label]) => (
+
+                                            <option key={value} value={value}>
+
+                                                {label}
+
+                                            </option>
+
+                                        )
+
+                                    )}
+
                                 </select>
+
                             </label>
+
+
                             <label>
+
                                 <select
+
                                     aria-label="Filter reason"
+
                                     value={reason}
-                                    onChange={(e) => setReason(e.target.value)}
+
+                                    onChange={e => setReason(e.target.value)}
+
                                 >
-                                    <option value="all">All reasons</option>
-                                    {Object.entries(reasonNames).map(([v, label]) => (
-                                        <option key={v} value={v}>
-                                            {label}
-                                        </option>
-                                    ))}
+
+                                    <option value="all">
+                                        All reasons
+                                    </option>
+
+
+                                    {Object.entries(reasonNames).map(
+
+                                        ([value, label]) => (
+
+                                            <option key={value} value={value}>
+
+                                                {label}
+
+                                            </option>
+
+                                        )
+
+                                    )}
+
                                 </select>
+
                             </label>
+
+
                             <label>
+
                                 <select
+
                                     aria-label="Filter brand"
+
                                     value={brand}
-                                    onChange={(e) => setBrand(e.target.value)}
+
+                                    onChange={e => setBrand(e.target.value)}
+
                                 >
-                                    <option value="all">All brands</option>
-                                    {[...new Set(rows.map((c) => c.brand))].sort().map((b) => (
-                                        <option key={b}>{b}</option>
-                                    ))}
+
+                                    <option value="all">
+                                        All brands
+                                    </option>
+
+                                    {[...new Set(rows.map(c => c.brand))]
+                                        .sort()
+                                        .map(brandName => (
+
+                                            <option key={brandName}>
+
+                                                {brandName}
+
+                                            </option>
+
+                                        ))}
+
                                 </select>
+
                             </label>
+
                         </div>
+
                     </div>
+
+
+                    {/* Table */}
+
                     <div className="table-scroll">
+
                         <table>
+
                             <thead>
+
                                 <tr>
+
                                     <th>Shipment</th>
+
                                     <th>Failure reason</th>
+
                                     <th>Status</th>
+
                                     <th>Updated</th>
+
                                 </tr>
+
                             </thead>
+
+
                             <tbody>
-                                {shown.map((c) => (
+
+                                {shown.map(c => (
+
                                     <tr
+
                                         key={c.id}
-                                        className={current?.id === c.id ? "active-row" : ""}
+
+                                        className={
+                                            current?.id === c.id
+                                                ? "active-row"
+                                                : ""
+                                        }
+
                                         onClick={() => {
+
                                             setSelected(c.id);
+
                                             setMobileDetail(true);
+
                                         }}
+
                                         tabIndex={0}
-                                        onKeyDown={(e) => {
-                                            if (e.key === "Enter" || e.key === " ") {
+
+                                        onKeyDown={e => {
+
+                                            if (
+                                                e.key === "Enter" ||
+                                                e.key === " "
+                                            ) {
+
                                                 e.preventDefault();
+
                                                 setSelected(c.id);
+
                                                 setMobileDetail(true);
+
                                             }
+
                                         }}
+
                                     >
+
                                         <td>
+
                                             <div className="shipment-cell">
-                                                <Avatar name={c.customer} size="small" />
+
+                                                <Avatar
+                                                    name={c.customer}
+                                                    size="small"
+                                                />
+
                                                 <div>
-                                                    <strong>{c.awb}</strong>
+
+                                                    <strong>
+
+                                                        {c.awb}
+
+                                                    </strong>
+
                                                     <small>
+
                                                         {c.brand} · {c.customer}
+
                                                     </small>
+
                                                 </div>
+
                                             </div>
+
                                         </td>
+
+
                                         <td>
+
                                             <Reason value={c.reasonCode} />
+
                                             <small>{c.language}</small>
+
                                         </td>
+
+
                                         <td>
+
                                             <Status value={c.status} />
+
                                         </td>
-                                        <td className="updated">{relative(c.updatedAt)}</td>
+
+
+                                        <td className="updated">
+
+                                            {relative(c.updatedAt)}
+
+                                        </td>
+
                                     </tr>
+
                                 ))}
+
                             </tbody>
+
                         </table>
+
+
                         {!shown.length && (
+
                             <div className="empty-list">
+
                                 <Inbox size={32} />
+
                                 <h3>
-                                    {loading ? "Loading shipments…" : "No matching conversations"}
+
+                                    {loading
+                                        ? "Loading shipments..."
+                                        : "No matching conversations"}
+
                                 </h3>
+
                                 <p>
+
                                     {loading
                                         ? "Fetching NDR data."
                                         : "Try another search or filter."}
+
                                 </p>
+
                             </div>
+
                         )}
+
                     </div>
+
+
                     <div className="list-footer">
-                        Showing {shown.length} of {rows.length} conversations{" "}
+
+                        Showing {shown.length} of {rows.length} conversations
+
                         <span>
-                            <span className="online-dot" /> Auto-refresh every 10s
+
+                            <span className="online-dot" />
+
+                            Auto-refresh every 10s
+
                         </span>
+
                     </div>
+
                 </section>
+
+
                 <ConversationPanel
+
                     conversation={current}
+
                     onChange={refresh}
+
                     onClose={() => setMobileDetail(false)}
+
                 />
+
             </div>
+
         </>
+
     );
+
 }
 
-// Analytics page
-function Analytics({ rows, refresh, onMenu }) {
-    const m = metrics(rows),
-        counts = Object.entries(reasonNames).map(([code, label]) => ({
-            label,
-            count: rows.filter((c) => c.reasonCode === code).length,
-        }));
-    const statusCounts = Object.entries(statusNames)
-        .map(([code, label]) => ({
-            code,
-            label,
-            count: rows.filter((c) => c.status === code).length,
-        }))
-        .filter((v) => v.count);
+
+// ==================== FORMAT COST ====================
+
+function formatCost(value) {
+
+    if (value == null) {
+
+        return "N/A";
+
+    }
+
+    return `₹${value.toLocaleString("en-IN", {
+
+        minimumFractionDigits: 2,
+
+        maximumFractionDigits: 4
+
+    })}`;
+
+}
+
+
+// ==================== AI COST METRICS ====================
+
+function AICostMetrics({ data }) {
+
+    const list = [
+
+        {
+            name: "Total Tokens",
+
+            value: data?.totalTokens
+                ?.toLocaleString("en-IN") ?? "—",
+
+            sub: "Input and output tokens"
+        },
+
+        {
+            name: "Input Tokens",
+
+            value: data?.inputTokens
+                ?.toLocaleString("en-IN") ?? "—",
+
+            sub: `Output: ${
+                data?.outputTokens
+                    ?.toLocaleString("en-IN") ?? "—"
+            }`
+        },
+
+        {
+            name: "Estimated AI Cost",
+
+            value: formatCost(data?.estimatedCostInr),
+
+            sub: "Configured LLM token rates"
+        },
+
+        {
+            name: "Cost Per Rescue",
+
+            value: formatCost(
+                data?.costPerRescuedShipmentInr
+            ),
+
+            sub: "Finance target: under ₹10"
+        }
+
+    ];
+
+
     return (
+
         <>
-            <Header
-                title="Analytics"
-                subtitle="Track pilot outcomes and monitor the NDR desk."
-                refresh={refresh}
-                onMenu={onMenu}
-            />
-            <Metrics rows={rows} />
-            <div className="analytics-grid">
-                <section className="panel analytics-panel">
-                    <h2>Failure reasons</h2>
-                    <p className="muted">NDR conversation count by reason</p>
-                    {counts.map(({ label, count }) => (
-                        <div className="bar-row" key={label}>
-                            <div>
-                                <span>{label}</span>
-                                <strong>{count}</strong>
-                            </div>
-                            <div className="bar-track">
-                                <span
-                                    style={{
-                                        width:
-                                            (rows.length ? (count / rows.length) * 100 : 0) + "%",
-                                    }}
-                                />
-                            </div>
-                        </div>
-                    ))}
-                </section>
-                <section className="panel analytics-panel">
-                    <h2>Conversation outcomes</h2>
-                    <p className="muted">Current status of pilot shipments</p>
-                    {statusCounts.map(({ code, count }) => (
-                        <div className="outcome-row" key={code}>
-                            <Status value={code} />
-                            <strong>{count}</strong>
-                        </div>
-                    ))}
-                </section>
-                <section className="panel analytics-panel">
-                    <h2>Pilot performance</h2>
-                    <div className="target-row">
-                        <div>
-                            <strong>RTO rate</strong>
-                            <p>Target: below 24%</p>
-                        </div>
-                        <span>
-                            {rows.length
-                                ? Math.round(
-                                      (rows.filter((c) => c.status === "RTO").length /
-                                          rows.length) *
-                                          100,
-                                  ) + "%"
-                                : "—"}
-                        </span>
-                    </div>
-                    <div className="target-row">
-                        <div>
-                            <strong>Median resolution time</strong>
-                            <p>Target: under 2 hours</p>
-                        </div>
-                        <span>{m.median === null ? "—" : Math.round(m.median) + "m"}</span>
-                    </div>
-                    <div className="target-row">
-                        <div>
-                            <strong>Re-attempt success</strong>
-                            <p>Target: above 70%</p>
-                        </div>
-                        <span>Not available</span>
-                    </div>
-                    <p className="muted text-xs mt-4">
-                        RTO rate shown is confirmed RTO / displayed conversations, not final
-                        delivery RTO. Re-attempt success requires actual TMS delivery results.
-                    </p>
-                </section>
+
+            <div className="section-heading">
+
+                <h2>AI Usage & Cost</h2>
+
             </div>
+
+
+            <div className="metric-grid">
+
+                {list.map(item => (
+
+                    <div
+                        className="metric-card"
+                        key={item.name}
+                    >
+
+                        <div className="metric-top">
+
+                            {item.name}
+
+                        </div>
+
+
+                        <div className="metric-value">
+
+                            {item.value}
+
+                        </div>
+
+
+                        <div className="metric-sub">
+
+                            {item.sub}
+
+                        </div>
+
+                    </div>
+
+                ))}
+
+            </div>
+
+
+            <p className="muted text-xs mt-3 mb-5">
+
+                Estimated LLM expenses only.
+                Does not include hosting, messaging or human support costs.
+
+            </p>
+
         </>
+
     );
+
 }
 
-// Customer chat using the signed conversation link
+
+// ==================== ANALYTICS PAGE ====================
+
+function Analytics({
+
+    rows,
+    metricsData,
+    metricsError,
+    refresh,
+    onMenu
+
+}) {
+
+    const counts = Object.entries(reasonNames).map(
+
+        ([code, label]) => ({
+
+            label,
+
+            count: rows.filter(
+                c => c.reasonCode === code
+            ).length
+
+        })
+
+    );
+
+
+    const statusCounts = Object.entries(statusNames)
+
+        .map(([code, label]) => ({
+
+            code,
+
+            label,
+
+            count: rows.filter(
+                c => c.status === code
+            ).length
+
+        }))
+
+        .filter(item => item.count);
+
+
+    const rtoCount = rows.filter(
+
+        c => c.status === "RTO"
+
+    ).length;
+
+
+    return (
+
+        <>
+
+            <Header
+
+                title="Analytics"
+
+                subtitle="Track pilot outcomes and AI operating costs."
+
+                refresh={refresh}
+
+                onMenu={onMenu}
+
+            />
+
+
+            <Metrics
+                data={metricsData}
+                error={metricsError}
+            />
+
+
+            <AICostMetrics data={metricsData} />
+
+
+            <div className="analytics-grid">
+
+                {/* Failure reasons */}
+
+                <section className="panel analytics-panel">
+
+                    <h2>Failure reasons</h2>
+
+                    <p className="muted">
+
+                        NDR conversations by reason
+
+                    </p>
+
+
+                    {counts.map(({ label, count }) => (
+
+                        <div className="bar-row" key={label}>
+
+                            <div>
+
+                                <span>{label}</span>
+
+                                <strong>{count}</strong>
+
+                            </div>
+
+
+                            <div className="bar-track">
+
+                                <span
+
+                                    style={{
+
+                                        width: `${
+                                            rows.length
+
+                                                ? count / rows.length * 100
+
+                                                : 0
+                                        }%`
+
+                                    }}
+
+                                />
+
+                            </div>
+
+                        </div>
+
+                    ))}
+
+                </section>
+
+
+                {/* Outcomes */}
+
+                <section className="panel analytics-panel">
+
+                    <h2>Conversation outcomes</h2>
+
+                    <p className="muted">
+
+                        Current conversation statuses
+
+                    </p>
+
+
+                    {statusCounts.map(({ code, count }) => (
+
+                        <div className="outcome-row" key={code}>
+
+                            <Status value={code} />
+
+                            <strong>{count}</strong>
+
+                        </div>
+
+                    ))}
+
+                </section>
+
+
+                {/* Pilot performance */}
+
+                <section className="panel analytics-panel">
+
+                    <h2>Pilot performance</h2>
+
+
+                    <div className="target-row">
+
+                        <div>
+
+                            <strong>Confirmed RTO Share</strong>
+
+                            <p>Final RTO target: below 24%</p>
+
+                        </div>
+
+
+                        <span>
+
+                            {rows.length
+
+                                ? `${(
+                                    rtoCount / rows.length * 100
+                                ).toFixed(2)}%`
+
+                                : "—"
+
+                            }
+
+                        </span>
+
+                    </div>
+
+
+                    <div className="target-row">
+
+                        <div>
+
+                            <strong>Median resolution time</strong>
+
+                            <p>Target: under 2 hours</p>
+
+                        </div>
+
+
+                        <span>
+
+                            {metricsData?.medianResolutionMinutes != null
+
+                                ? `${
+                                    metricsData.medianResolutionMinutes
+                                        .toFixed(2)
+                                }m`
+
+                                : "—"
+
+                            }
+
+                        </span>
+
+                    </div>
+
+
+                    <div className="target-row">
+
+                        <div>
+
+                            <strong>Re-attempt success</strong>
+
+                            <p>Target: above 70%</p>
+
+                        </div>
+
+                        <span>Not available</span>
+
+                    </div>
+
+
+                    <p className="muted text-xs mt-4">
+
+                        Final RTO rate and re-attempt success require
+                        actual delivery results from TMS.
+
+                        A successful rescue action does not guarantee
+                        successful delivery.
+
+                    </p>
+
+                </section>
+
+            </div>
+
+        </>
+
+    );
+
+}
+
+
+// ==================== CUSTOMER CHAT ====================
+
 function CustomerChat() {
+
     const { id } = useParams();
+
     const [conversation, setConversation] = useState(null);
     const [draft, setDraft] = useState("");
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
     const [loading, setLoading] = useState(true);
+
     const bottom = useRef(null);
+
+
     const refresh = useCallback(async () => {
+
         try {
-            setConversation(await getConversation(id));
+
+            const result = await getConversation(id);
+
+            setConversation(result);
+
             setError("");
-        } catch (e) {
+
+        } catch (error) {
+
             setConversation(null);
-            setError(e.message);
+
+            setError(error.message);
+
         } finally {
+
             setLoading(false);
+
         }
+
     }, [id]);
+
+
     useEffect(() => {
+
         refresh();
-        const t = setInterval(refresh, 5000);
-        const handler = () => refresh();
-        window.addEventListener("storage", handler);
-        return () => {
-            clearInterval(t);
-            window.removeEventListener("storage", handler);
-        };
+
+        const timer = setInterval(refresh, 5000);
+
+        return () => clearInterval(timer);
+
     }, [refresh]);
+
+
     useEffect(() => {
-        bottom.current?.scrollIntoView({ block: "nearest" });
+
+        bottom.current?.scrollIntoView({
+
+            block: "nearest"
+
+        });
+
     }, [conversation?.messages?.length]);
-    async function submit(e) {
-        e.preventDefault();
-        if (!draft.trim() || busy) return;
+
+
+    async function submit(event) {
+
+        event.preventDefault();
+
+
+        if (!draft.trim() || busy || !conversation) {
+
+            return;
+
+        }
+
+
         setBusy(true);
         setError("");
+
+
         try {
-            setConversation(await sendCustomerMessage(id, draft.trim()));
+
+            const result = await sendCustomerMessage(
+
+                id,
+
+                draft.trim()
+
+            );
+
+            setConversation(result);
+
             setDraft("");
-        } catch (e) {
-            setError(e.message);
+
+        } catch (error) {
+
+            setError(error.message);
+
         } finally {
+
             setBusy(false);
+
         }
+
     }
+
+
     return (
+
         <main className="customer-page">
+
             <div className="chat-top">
+
                 {(demoMode || sessionStorage.getItem("opsToken")) && (
-                    <Link to="/" className="back-link">
-                        <ArrowLeft size={17} /> Ops dashboard
+
+                    <Link
+                        to="/"
+                        className="back-link"
+                    >
+
+                        <ArrowLeft size={17} />
+
+                        Ops dashboard
+
                     </Link>
+
                 )}
-                {demoMode && <span className="demo-chip">Demo preview</span>}
+
+                {demoMode && (
+
+                    <span className="demo-chip">
+
+                        Demo preview
+
+                    </span>
+
+                )}
+
             </div>
+
+
             <div className="phone-chat">
+
+                {/* Customer header */}
+
                 <header className="customer-header">
+
                     <div className="customer-logo">
+
                         <Package size={25} />
+
                     </div>
+
+
                     <div>
+
                         <h1>Dellivery Support</h1>
+
                         <p>
-                            <span className="online-dot" />{" "}
-                            {conversation?.owner === "human" ? "NDR desk" : "Delivery assistance"}
+
+                            <span className="online-dot" />
+
+                            {" "}
+
+                            {conversation?.owner === "human"
+
+                                ? "NDR desk"
+
+                                : "Delivery assistance"
+
+                            }
+
                         </p>
+
                     </div>
-                    <ShieldCheck size={23} className="ml-auto opacity-80" />
+
+
+                    <ShieldCheck
+
+                        size={23}
+
+                        className="ml-auto opacity-80"
+
+                    />
+
                 </header>
+
+
+                {/* Shipment details */}
+
                 <div className="customer-order">
+
                     <Package size={20} />
+
                     <div>
+
                         <strong>
+
                             {conversation?.brand || "Shipment"}
-                            {conversation?.awb ? " · " + conversation.awb : ""}
+
+                            {conversation?.awb
+
+                                ? ` · ${conversation.awb}`
+
+                                : ""
+
+                            }
+
                         </strong>
+
+
                         <p>
+
                             {conversation
-                                ? "₹" + conversation.amount + " · " + conversation.paymentMode
-                                : "Loading delivery details"}
+
+                                ? `₹${conversation.amount} · ${conversation.paymentMode}`
+
+                                : loading
+                                    ? "Loading delivery details"
+                                    : "Shipment unavailable"
+
+                            }
+
                         </p>
+
                     </div>
-                    {conversation && <Status value={conversation.status} />}
+
+
+                    {conversation && (
+
+                        <Status value={conversation.status} />
+
+                    )}
+
                 </div>
+
+
+                {/* Customer messages */}
+
                 <div className="customer-chat-body">
+
                     <div className="secure-note">
-                        <ShieldCheck size={15} /> Delivery support chat. Never share OTPs or payment
-                        credentials.
+
+                        <ShieldCheck size={15} />
+
+                        Delivery support chat.
+                        Never share OTPs or payment credentials.
+
                     </div>
+
+
                     {loading ? (
-                        <p className="text-center muted">Loading…</p>
+
+                        <p className="text-center muted">
+
+                            Loading...
+
+                        </p>
+
                     ) : conversation ? (
-                        <Messages messages={conversation.messages} customerView />
-                    ) : null}
-                    <div ref={bottom} />
-                </div>
-                {error && <div className="alert">{error}</div>}
-                {conversation && (conversation.optOut || terminal.includes(conversation.status)) ? (
-                    <div className="customer-closed">This conversation has ended.</div>
-                ) : (
-                    <form className="customer-compose" onSubmit={submit}>
-                        <input
-                            aria-label="Customer message"
-                            placeholder="Type a message"
-                            value={draft}
-                            onChange={(e) => setDraft(e.target.value)}
-                            disabled={!conversation || busy}
+
+                        <Messages
+
+                            messages={conversation.messages}
+
+                            customerView
+
                         />
-                        <button
-                            className="send-button"
-                            aria-label="Send message"
-                            disabled={!conversation || !draft.trim() || busy}
-                        >
-                            <Send size={20} />
-                        </button>
-                    </form>
+
+                    ) : null}
+
+
+                    {busy && (
+
+                        <p className="muted text-sm p-3">
+
+                            Sending message...
+
+                        </p>
+
+                    )}
+
+                    <div ref={bottom} />
+
+                </div>
+
+
+                {error && (
+
+                    <div className="alert">
+
+                        {error}
+
+                    </div>
+
                 )}
+
+
+                {/* Message input */}
+
+                {conversation && (
+
+                    conversation.optOut ||
+
+                    terminal.includes(conversation.status)
+
+                ) ? (
+
+                    <div className="customer-closed">
+
+                        This conversation has ended.
+
+                    </div>
+
+                ) : (
+
+                    <form
+
+                        className="customer-compose"
+
+                        onSubmit={submit}
+
+                    >
+
+                        <input
+
+                            aria-label="Customer message"
+
+                            placeholder="Type a message"
+
+                            value={draft}
+
+                            onChange={e => setDraft(e.target.value)}
+
+                            disabled={!conversation || busy}
+
+                        />
+
+
+                        <button
+
+                            className="send-button"
+
+                            aria-label="Send message"
+
+                            disabled={
+                                !conversation ||
+                                !draft.trim() ||
+                                busy
+                            }
+
+                        >
+
+                            <Send size={20} />
+
+                        </button>
+
+                    </form>
+
+                )}
+
             </div>
+
+
             <p className="chat-footnote">
+
                 Dellivery NDR Rescue ·{" "}
-                {demoMode ? "Simulated customer channel" : "Customer channel"}
+
+                {demoMode
+
+                    ? "Simulated customer channel"
+
+                    : "Customer channel"
+
+                }
+
             </p>
+
         </main>
+
     );
+
 }
 
-// Operations dashboard layout
+
+// ==================== OPERATIONS LAYOUT ====================
+
 function OpsLayout() {
-    const { rows, loading, error, refresh } = useConversations();
+
+    const {
+
+        rows,
+        metricsData,
+        metricsError,
+        loading,
+        error,
+        refresh
+
+    } = useConversations();
+
+
     const [selected, setSelected] = useState(null);
+
     const [open, setOpen] = useState(false);
+
+
     const previewConversation =
-        rows.find((conversation) => conversation.id === selected) || rows[0];
+
+        rows.find(c => c.id === selected) || rows[0];
+
+
     return (
+
         <div className="app-shell">
+
             <Sidebar
+
                 open={open}
+
                 onClose={() => setOpen(false)}
-                previewId={previewConversation?.customerToken || previewConversation?.id}
+
+                previewId={previewConversation?.customerToken}
+
             />
+
+
             <main className="main-content">
+
                 <Routes>
+
                     <Route
+
                         path="/"
+
                         element={
+
                             <InboxPage
+
                                 rows={rows}
+
+                                metricsData={metricsData}
+
+                                metricsError={metricsError}
+
                                 loading={loading}
+
                                 error={error}
+
                                 refresh={refresh}
+
                                 selected={selected}
+
                                 setSelected={setSelected}
+
                                 onMenu={() => setOpen(true)}
+
                             />
+
                         }
+
                     />
+
+
                     <Route
+
                         path="/analytics"
+
                         element={
-                            <Analytics rows={rows} refresh={refresh} onMenu={() => setOpen(true)} />
+
+                            <Analytics
+
+                                rows={rows}
+
+                                metricsData={metricsData}
+
+                                metricsError={metricsError}
+
+                                refresh={refresh}
+
+                                onMenu={() => setOpen(true)}
+
+                            />
+
                         }
+
                     />
-                    <Route path="*" element={<Link to="/">Return to NDR Inbox</Link>} />
+
+
+                    <Route
+
+                        path="*"
+
+                        element={<Link to="/">Return to NDR Inbox</Link>}
+
+                    />
+
                 </Routes>
+
             </main>
+
         </div>
+
     );
+
 }
+
+
+// ==================== APP ROUTES ====================
 
 export default function App() {
 
@@ -889,6 +2324,7 @@ export default function App() {
 
             />
 
+
             <Route
 
                 path="/chat/:id"
@@ -896,6 +2332,7 @@ export default function App() {
                 element={<CustomerChat />}
 
             />
+
 
             <Route
 

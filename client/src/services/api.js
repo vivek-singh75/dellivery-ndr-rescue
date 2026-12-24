@@ -25,6 +25,7 @@ function getOpsToken() {
     let token = sessionStorage.getItem("opsToken");
 
 
+
     if (!token && !askedForToken) {
 
         askedForToken = true;
@@ -97,6 +98,7 @@ async function request(config) {
         ) {
 
             sessionStorage.removeItem("opsToken");
+            askedForToken = false;
 
         }
 
