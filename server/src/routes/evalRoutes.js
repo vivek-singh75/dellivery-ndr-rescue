@@ -28,7 +28,7 @@ const sessions = new Map();
 
 router.use((req, res, next) => {
 
-    if (process.env.ENABLE_EVAL !== "true") {
+    if (process.env.ENABLE_EVAL_HOOKS !== "true") {
 
         return res.status(404).json({
 

@@ -16,7 +16,11 @@ const rl = readline.createInterface({
 });
 
 
-const BASE_URL = `http://localhost:${process.env.PORT || 5000}`;
+const BASE_URL =
+    process.env.EVAL_BASE_URL ||
+    `http://localhost:${process.env.PORT || 5000}`;
+
+console.log("Testing backend:", BASE_URL);
 
 const apiKey = process.env.TMS_API_KEY;
 
@@ -28,9 +32,7 @@ async function request(path, body) {
         method: "POST",
 
         headers: {
-
             "Content-Type": "application/json"
-
         },
 
         body: JSON.stringify(body)
@@ -38,14 +40,33 @@ async function request(path, body) {
     });
 
 
+    const data = await response.json().catch(() => ({}));
+
+
     if (!response.ok) {
 
-        throw new Error(`Request failed: ${response.status}`);
+        console.log("Endpoint:", path);
+
+        console.log("HTTP Status:", response.status);
+
+        throw new Error(
+
+            data.message ||
+
+            data.error?.message ||
+
+            (
+                typeof data.error === "string"
+                    ? data.error
+                    : "Request failed"
+            )
+
+        );
 
     }
 
 
-    return response.json();
+    return data;
 
 }
 
