@@ -353,10 +353,62 @@ async function buildAgentState(conversation, apiKey) {
 
 // ==================== SAVE AGENT STATE ====================
 
+
+export function estimateLlmCostInr(inputTokens, outputTokens) {
+
+    const inputValue =
+        process.env.AI_INPUT_COST_INR_PER_MILLION;
+
+    const outputValue =
+        process.env.AI_OUTPUT_COST_INR_PER_MILLION;
+
+
+    if (!inputValue?.trim() || !outputValue?.trim()) {
+
+        return null;
+
+    }
+
+
+    const inputRate = Number(inputValue);
+
+    const outputRate = Number(outputValue);
+
+
+    if (
+
+        !Number.isFinite(inputRate) ||
+
+        !Number.isFinite(outputRate) ||
+
+        inputRate < 0 ||
+
+        outputRate < 0
+
+    ) {
+
+        return null;
+
+    }
+
+
+    return (
+
+        inputTokens * inputRate +
+
+        outputTokens * outputRate
+
+    ) / 1000000;
+
+}
+
+
 async function saveAgentState({
 
     conversation,
+
     result,
+
     apiKey
 
 }) {
@@ -365,20 +417,39 @@ async function saveAgentState({
 
 
     const metrics = conversation.metrics?.toObject
+
         ? conversation.metrics.toObject()
+
         : conversation.metrics || {};
 
+
+    // Input token tracking
 
     metrics.tokenInput =
 
         (metrics.tokenInput || 0) +
+
         (usage?.inputTokens || 0);
 
+
+    // Output token tracking
 
     metrics.tokenOutput =
 
         (metrics.tokenOutput || 0) +
+
         (usage?.outputTokens || 0);
+
+
+    // Calculate estimated cumulative LLM cost
+
+    metrics.estimatedCostInr = estimateLlmCostInr(
+
+        metrics.tokenInput,
+
+        metrics.tokenOutput
+
+    );
 
 
     const isOptOut = action?.intent === "OPT_OUT";
@@ -387,6 +458,7 @@ async function saveAgentState({
     return updateConversation(
 
         conversation._id,
+
         apiKey,
 
         {
@@ -394,12 +466,16 @@ async function saveAgentState({
             language:
 
                 databaseLanguages[state.language] ||
+
                 conversation.language,
+
 
             status: action
 
                 ? STATUS.EXECUTING
+
                 : state.status,
+
 
             activeIntent: state.activeIntent,
 
@@ -411,7 +487,7 @@ async function saveAgentState({
 
             optOut: conversation.optOut || isOptOut,
 
-            metrics: metrics
+            metrics
 
         }
 

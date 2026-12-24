@@ -14,6 +14,12 @@ import {
 } from "../services/conversationService.js";
 
 import {
+
+    estimateLlmCostInr
+
+} from "../services/conversationOrchestrator.js";
+
+import {
     processCustomerMessage,
     withLock,
     sanitizeMessage
@@ -558,6 +564,53 @@ router.get("/ops/metrics", asyncRoute(async (req, res) => {
     ).length;
 
 
+    // ================= TOKEN USAGE =================
+
+    const inputTokens = conversations.reduce(
+
+        (total, c) => total + (c.metrics?.tokenInput || 0),
+
+        0
+
+    );
+
+
+    const outputTokens = conversations.reduce(
+
+        (total, c) => total + (c.metrics?.tokenOutput || 0),
+
+        0
+
+    );
+
+
+    const totalTokens = inputTokens + outputTokens;
+
+
+    // ================= COST =================
+
+    const estimatedCostInr = estimateLlmCostInr(
+
+        inputTokens,
+
+        outputTokens
+
+    );
+
+
+    const costPerRescuedShipmentInr =
+
+        rescued > 0 && estimatedCostInr !== null
+
+            ? Number(
+                (estimatedCostInr / rescued).toFixed(4)
+            )
+
+            : null;
+
+
+    // ================= RESOLUTION TIME =================
+
     const resolutionTimes = conversations
 
         .filter(c =>
@@ -599,6 +652,8 @@ router.get("/ops/metrics", asyncRoute(async (req, res) => {
         : null;
 
 
+    // ================= FINAL RESPONSE =================
+
     res.json({
 
         contacted,
@@ -613,12 +668,23 @@ router.get("/ops/metrics", asyncRoute(async (req, res) => {
 
             : 0,
 
-        medianResolutionMinutes
+        medianResolutionMinutes,
+
+        inputTokens,
+
+        outputTokens,
+
+        totalTokens,
+
+        estimatedCostInr,
+
+        costPerRescuedShipmentInr,
+
+        costBasis: "CONFIGURED_BLENDED_LLM_TOKEN_RATES"
 
     });
 
 }));
-
 
 // ================= OPS: SINGLE CONVERSATION =================
 
