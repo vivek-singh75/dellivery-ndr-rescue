@@ -110,6 +110,27 @@ export function normalizeAddressDigits(value) {
 
 export function hasHouseNumber(value) {
 
+        // Accept alphanumeric house and flat numbers
+
+        if (
+
+            typeof value === "string" &&
+
+            /^(?:(?:flat|house|plot|room|door|building|makaan|makan|ghar|मकान|घर|फ्लैट|வீட்டு\s*எண்|கதவு\s*எண்)\s*(?:no\.?|number|नंबर)?\s*[:#-]?\s*)?[a-z]{1,4}\s*[-/]\s*\d{1,5}[a-z]?(?=$|[\s,;:.])/iu.test(
+
+                normalizeAddressDigits(value).trim()
+
+            )
+
+        ) {
+
+            return true;
+
+        }
+
+
+
+
     const text = normalizeAddressDigits(value).trim();
 
     const marker =

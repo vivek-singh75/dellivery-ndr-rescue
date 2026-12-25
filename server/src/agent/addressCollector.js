@@ -19,7 +19,12 @@ const PIN_LABEL =
     /(?:\bpincode\b|\bpin\s*code\b|\bpostal\s*code\b|\bpin\b|पिन\s*कोड|पिन|பின்கோடு|அஞ்சல்\s*குறியீடு)\s*[:=-]?\s*(\d{1,10})(?!\d)/iu;
 
 const HOUSE_MARKER =
-    /(?:\b(?:flat|house|plot|room|door|building|makaan|makan|ghar)\b|मकान|घर|फ्लैट|வீட்டு\s*எண்|கதவு\s*எண்)\s*(?:no\.?|number|नंबर|#|:)?\s*\d/iu;
+    /(?:\b(?:flat|house|plot|room|door|building|makaan|makan|ghar)\b|मकान|घर|फ्लैट|வீட்டு\s*எண்|கதவு\s*எண்)\s*(?:no\.?|number|नंबर)?\s*[:#-]?\s*(?:[a-z]{1,4}\s*[-/]\s*)?\d/iu;
+
+
+const ALPHA_HOUSE_MARKER =
+    /\b[a-z]{1,4}\s*[-/]\s*\d{1,5}[a-z]?(?=$|[\s,;:.])/iu;
+
 
 const LANDMARK_PREFIX =
     /(?:\b(?:near|opposite|behind|next to|landmark)\b|लैंडमार्क|நில அடையாளம்)\s*[:=-]?\s*(.+)$/iu;
@@ -80,6 +85,8 @@ export function looksLikeAddressDetails(text) {
 
     return (
         HOUSE_MARKER.test(value) ||
+
+        ALPHA_HOUSE_MARKER.test(value) ||
 
         (
             /^\d{1,5}[a-z]?(?:[-/]\d{1,5}[a-z]?)?\s+.+/iu.test(value) &&
@@ -144,27 +151,78 @@ export function detectAddressLanguage(text, fallback = "HINGLISH") {
 
 // Remove unnecessary starting words
 
+
+
 function stripIntro(text) {
 
-    const marker = HOUSE_MARKER.exec(text);
-
-    if (marker && marker.index > 0) {
-        return text.slice(marker.index);
-    }
-
-    return text
+    const cleaned = text
 
         .replace(
+
             /^(?:the\s+)?(?:my\s+)?(?:correct\s+|new\s+|delivery\s+)?address\s*(?:is\s+wrong|galat\s+hai)?\s*[.,:!-]*\s*(?:it\s+is|is|hai|the\s+correct\s+address\s+is)?\s*[:.-]?\s*/iu,
+
             ""
+
         )
 
         .replace(
+
             /^(?:please\s+)?(?:update|change|correct)\s+(?:my\s+)?(?:delivery\s+)?address\s*(?:to|as)?\s*[:.-]?\s*/iu,
+
             ""
+
         )
 
         .trim();
+
+
+    // Preserve addresses starting with numeric house numbers
+
+    if (
+
+        /^\d{1,5}[a-z]?(?:[-/]\d{1,5}[a-z]?)?(?=$|[\s,;])/iu.test(cleaned)
+
+    ) {
+
+        return cleaned;
+
+    }
+
+
+    // Find the earliest actual house number
+
+    const markers = [
+
+        HOUSE_MARKER.exec(cleaned),
+
+        ALPHA_HOUSE_MARKER.exec(cleaned)
+
+    ]
+
+        .filter(Boolean)
+
+        .sort((a, b) => a.index - b.index);
+
+
+    if (
+
+        markers.length > 0 &&
+
+        markers[0].index > 0
+
+    ) {
+
+        return cleaned.slice(
+
+            markers[0].index
+
+        ).trim();
+
+    }
+
+
+    return cleaned;
+
 }
 
 

@@ -45,3 +45,5 @@ data/
 
 data/ndr_events.jsonl
 data/sample_conversations.jsonl
+ndr_events.jsonl
+sample_conversations.jsonl
