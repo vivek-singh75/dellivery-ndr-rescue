@@ -32,7 +32,7 @@ export function normalizeLanguage(language) {
 
         en: "ENGLISH",
 
-        hi: "HINGLISH",
+        hi: "HINDI",
 
         ta: "TAMIL",
 

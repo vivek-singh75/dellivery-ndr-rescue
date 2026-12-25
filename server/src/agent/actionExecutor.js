@@ -9,6 +9,11 @@ import {
 } from "./agentPrompt.js";
 
 import {
+    getOperation
+} from "../services/idempotencyService.js";
+
+
+import {
 
 
 
@@ -96,107 +101,134 @@ export async function executeApprovedAction({
 
     
 
-// BRAND ACTION VALIDATION
+// ==================== BRAND ACTION VALIDATION ====================
 
-    if (intent !== "OPT_OUT") {
-
-        let blockedReason = null;
-
-
-        try {
-
-            const brandConfig = await getBrandConfig(
-
-                conversation.brand
-
-            );
+const previousOperation = await getOperation(
+    operationId,
+    apiKey
+);
 
 
-            if (!isBrandActionAllowed(
+// A completed operation only needs local reconciliation.
+// Do not block an already successful TMS write.
 
-                intent,
+if (
 
-                brandConfig
+    intent !== "OPT_OUT" &&
 
-            )) {
+    previousOperation?.status !== "COMPLETED"
 
-                blockedReason = "BRAND_ACTION_NOT_ALLOWED";
+) {
 
-            }
-
-        } catch {
-
-            blockedReason = "BRAND_POLICY_UNAVAILABLE";
-
-        }
+    let blockedReason = null;
 
 
-        if (blockedReason) {
+    try {
 
-            await updateConversation(
+        const brandConfig = await getBrandConfig(
 
-                conversationId,
+            conversation.brand
 
-                apiKey,
-
-                {
-
-                    status: "HUMAN_HANDOFF",
-
-                    writeBackStatus: "SKIPPED",
-
-                    pendingAction: null,
-
-                    activeIntent: null,
-
-                    collectedData: {},
-
-                    confirmationAttempts: 0,
-
-                    nextReminderAt: null
-
-                }
-
-            );
+        );
 
 
-            await addTimelineEvent({
+        if (!isBrandActionAllowed(intent, brandConfig)) {
 
-                conversationId,
-
-                apiKey,
-
-                type: "HUMAN_HANDOFF",
-
-                safePayload: {
-
-                    reason: blockedReason,
-
-                    intent,
-
-                    operationId
-
-                }
-
-            });
-
-
-            return {
-
-                success: false,
-
-                status: "BLOCKED",
-
-                reason: blockedReason,
-
-                intent
-
-            };
+            blockedReason = "BRAND_ACTION_NOT_ALLOWED";
 
         }
+
+    } catch {
+
+        blockedReason = "BRAND_POLICY_UNAVAILABLE";
 
     }
 
+
+    if (blockedReason) {
+
+
+        // Previous TMS write might have succeeded
+
+        const uncertain = [
+
+            "UNKNOWN",
+            "IN_FLIGHT"
+
+        ].includes(previousOperation?.status);
+
+
+        await updateConversation(
+
+            conversationId,
+
+            apiKey,
+
+            {
+
+                status: "HUMAN_HANDOFF",
+
+                humanTakeover: true,
+
+                writeBackStatus: uncertain
+                    ? "PENDING"
+                    : "SKIPPED",
+
+                pendingAction: uncertain
+                    ? pendingAction
+                    : null,
+
+                activeIntent: null,
+
+                collectedData: {},
+
+                confirmationAttempts: 0,
+
+                nextReminderAt: null
+
+            }
+
+        );
+
+
+        await addTimelineEvent({
+
+            conversationId,
+
+            apiKey,
+
+            type: "HUMAN_HANDOFF",
+
+            safePayload: {
+
+                reason: blockedReason,
+
+                intent,
+
+                operationId,
+
+                writeUncertain: uncertain
+
+            }
+
+        });
+
+
+        return {
+
+            success: false,
+
+            status: "BLOCKED",
+
+            reason: blockedReason,
+
+            intent
+
+        };
+
+    }
+
+}
 
     // Suppress further outreach immediately for STOP
 

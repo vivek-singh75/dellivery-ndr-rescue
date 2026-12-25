@@ -27,7 +27,7 @@ async function start() {
     await connectDB();
 
 
-    // STEP 2: Initialize idempotency indexes
+    // STEP 2: Initialize indexes
 
     await IdempotencyKey.init();
 
@@ -47,26 +47,34 @@ async function start() {
 
 
     console.log(
-
         "Simulator Enabled:",
-
         process.env.ENABLE_CUSTOMER_SIMULATOR
-
     );
-
 
     console.log(
-
-        "Background Enabled:",
-
+        "NDR Polling Enabled:",
         process.env.ENABLE_BACKGROUND
-
     );
 
+    console.log(
+        "Reminders Enabled:",
+        process.env.ENABLE_REMINDERS ??
+        process.env.ENABLE_BACKGROUND ??
+        "false"
+    );
+ 
 
-    // STEP 5: Start NDR polling and reminder service
+    // STEP 5: Start background services
 
-    if (process.env.ENABLE_BACKGROUND === "true") {
+    if (
+
+        process.env.ENABLE_BACKGROUND === "true" ||
+
+        process.env.ENABLE_REMINDERS === "true" ||
+
+        process.env.ENABLE_WRITE_RECOVERY === "true"
+
+    ) {
 
         stopBackground = startBackgroundServices();
 
@@ -77,27 +85,21 @@ async function start() {
 
     let shuttingDown = false;
 
-
     const shutdown = async (signal) => {
 
         if (shuttingDown) {
-
             return;
-
         }
 
         shuttingDown = true;
 
-
         console.log(`[SERVER] ${signal} received, closing...`);
-
 
         if (typeof stopBackground === "function") {
 
             stopBackground();
 
         }
-
 
         server.close(async () => {
 

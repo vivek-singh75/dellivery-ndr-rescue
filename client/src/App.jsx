@@ -1805,24 +1805,92 @@ function Analytics({
 
 // ==================== CUSTOMER CHAT ====================
 
+// ==================== CUSTOMER CHAT ====================
+
 function CustomerChat() {
 
     const { id } = useParams();
 
+    return <CustomerChatSession key={id} id={id} />;
+
+}
+
+
+function CustomerChatSession({ id }) {
+
     const [conversation, setConversation] = useState(null);
+
     const [draft, setDraft] = useState("");
+
     const [error, setError] = useState("");
+
+    const [sendError, setSendError] = useState("");
+
     const [busy, setBusy] = useState(false);
+
     const [loading, setLoading] = useState(true);
+
+
+    // Immediately visible customer message
+
+    const [pendingMessage, setPendingMessage] = useState(null);
+
+
+    // Original customer text stays only in frontend memory
+
+    const [originalTexts, setOriginalTexts] = useState(
+        () => new Map()
+    );
+
 
     const bottom = useRef(null);
 
+    const sendingRef = useRef(false);
+
+    const pollingRef = useRef(null);
+
+    const requestVersion = useRef(0);
+
+
+    // ==================== MESSAGE ID ====================
+
+    function getMessageId(message) {
+
+        return String(message.id || message._id || "");
+
+    }
+
+
+    // ==================== REFRESH CONVERSATION ====================
 
     const refresh = useCallback(async () => {
+
+        // Prevent refresh during message sending
+
+        if (
+            sendingRef.current ||
+            pollingRef.current !== null
+        ) {
+            return;
+        }
+
+
+        const version = ++requestVersion.current;
+
+        pollingRef.current = version;
+
 
         try {
 
             const result = await getConversation(id);
+
+
+            // Ignore an outdated API response
+
+            if (version !== requestVersion.current) {
+                return;
+            }
+
 
             setConversation(result);
 
@@ -1830,18 +1898,32 @@ function CustomerChat() {
 
         } catch (error) {
 
-            setConversation(null);
+            if (version === requestVersion.current) {
 
-            setError(error.message);
+                setError(error.message);
+
+            }
 
         } finally {
 
-            setLoading(false);
+            if (pollingRef.current === version) {
+
+                pollingRef.current = null;
+
+            }
+
+            if (version === requestVersion.current) {
+
+                setLoading(false);
+
+            }
 
         }
 
     }, [id]);
 
+
+    // ==================== AUTO REFRESH ====================
 
     useEffect(() => {
 
@@ -1849,64 +1931,284 @@ function CustomerChat() {
 
         const timer = setInterval(refresh, 5000);
 
-        return () => clearInterval(timer);
+
+        return () => {
+
+            clearInterval(timer);
+
+            requestVersion.current++;
+
+            pollingRef.current = null;
+
+        };
 
     }, [refresh]);
 
+
+    // ==================== AUTO SCROLL ====================
 
     useEffect(() => {
 
         bottom.current?.scrollIntoView({
 
+            behavior: "smooth",
+
             block: "nearest"
 
         });
 
-    }, [conversation?.messages?.length]);
+    }, [
+        conversation?.messages?.length,
+        pendingMessage,
+        busy
+    ]);
 
+
+    // ==================== CLOSED STATUS ====================
+
+    const closed = Boolean(
+
+        conversation && (
+
+            conversation.optOut ||
+
+            terminal.includes(conversation.status)
+
+        )
+
+    );
+
+
+    // ==================== SEND CUSTOMER MESSAGE ====================
 
     async function submit(event) {
 
         event.preventDefault();
 
 
-        if (!draft.trim() || busy || !conversation) {
+        const text = draft.trim();
+
+
+        if (
+
+            !text ||
+
+            sendingRef.current ||
+
+            !conversation ||
+
+            closed
+
+        ) {
 
             return;
 
         }
 
 
+        // Save IDs of existing messages
+
+        const existingIds = new Set(
+
+            (conversation.messages || [])
+                .map(getMessageId)
+
+        );
+
+
+        // Stop duplicate submissions
+
+        sendingRef.current = true;
+
+        const version = ++requestVersion.current;
+
+        pollingRef.current = null;
+
+
+        // STEP 1: Show customer message immediately
+
+        setPendingMessage({
+
+            id: crypto.randomUUID(),
+
+            role: "customer",
+
+            text,
+
+            createdAt: new Date().toISOString()
+
+        });
+
+
+        // STEP 2: Clear typing box immediately
+
+        setDraft("");
+
         setBusy(true);
+
+        setSendError("");
+
         setError("");
+
+
+        let failed = false;
 
 
         try {
 
+            // STEP 3: Send message to backend
+
             const result = await sendCustomerMessage(
-
                 id,
+                text
+            );
 
-                draft.trim()
+
+            if (version !== requestVersion.current) {
+
+                return;
+
+            }
+
+
+            if (!Array.isArray(result?.messages)) {
+
+                throw new Error("Invalid conversation response");
+
+            }
+
+
+            // STEP 4: Find newly saved customer message
+
+            const newCustomerMessages = result.messages.filter(
+
+                message =>
+
+                    message.role === "customer" &&
+
+                    getMessageId(message) &&
+
+                    !existingIds.has(getMessageId(message))
 
             );
 
+
+            // STEP 5: Preserve original customer text locally
+
+            if (newCustomerMessages.length === 1) {
+
+                const messageId = getMessageId(
+                    newCustomerMessages[0]
+                );
+
+
+                setOriginalTexts(previous => {
+
+                    const updated = new Map(previous);
+
+                    updated.set(messageId, text);
+
+                    return updated;
+
+                });
+
+            }
+
+
+            // STEP 6: Update with actual backend messages
+
             setConversation(result);
 
-            setDraft("");
+            setPendingMessage(null);
+
 
         } catch (error) {
 
-            setError(error.message);
+            if (version !== requestVersion.current) {
+
+                return;
+
+            }
+
+
+            failed = true;
+
+            setPendingMessage(null);
+
+
+            // Restore text if delivery could not be confirmed
+
+            setDraft(text);
+
+            setSendError(
+
+                "Message delivery could not be confirmed. " +
+                "Check the conversation before sending again."
+
+            );
+
 
         } finally {
 
-            setBusy(false);
+            if (version === requestVersion.current) {
+
+                sendingRef.current = false;
+
+                setBusy(false);
+
+
+                if (failed) {
+
+                    refresh();
+
+                }
+
+            }
 
         }
 
     }
 
+
+    // ==================== DISPLAY MESSAGES ====================
+
+    const displayMessages = (
+
+        conversation?.messages || []
+
+    ).map(message => {
+
+
+        const messageId = getMessageId(message);
+
+
+        // Show original text only in customer's own chat
+
+        if (
+
+            message.role === "customer" &&
+
+            originalTexts.has(messageId)
+
+        ) {
+
+            return {
+
+                ...message,
+
+                text: originalTexts.get(messageId)
+
+            };
+
+        }
+
+
+        return message;
+
+    });
+
+
+    // ==================== CUSTOMER UI ====================
 
     return (
 
@@ -1916,10 +2218,7 @@ function CustomerChat() {
 
                 {(demoMode || sessionStorage.getItem("opsToken")) && (
 
-                    <Link
-                        to="/"
-                        className="back-link"
-                    >
+                    <Link to="/" className="back-link">
 
                         <ArrowLeft size={17} />
 
@@ -1928,6 +2227,7 @@ function CustomerChat() {
                     </Link>
 
                 )}
+
 
                 {demoMode && (
 
@@ -1944,7 +2244,7 @@ function CustomerChat() {
 
             <div className="phone-chat">
 
-                {/* Customer header */}
+                {/* ================= HEADER ================= */}
 
                 <header className="customer-header">
 
@@ -1989,11 +2289,12 @@ function CustomerChat() {
                 </header>
 
 
-                {/* Shipment details */}
+                {/* ================= SHIPMENT ================= */}
 
                 <div className="customer-order">
 
                     <Package size={20} />
+
 
                     <div>
 
@@ -2019,7 +2320,9 @@ function CustomerChat() {
                                 ? `₹${conversation.amount} · ${conversation.paymentMode}`
 
                                 : loading
+
                                     ? "Loading delivery details"
+
                                     : "Shipment unavailable"
 
                             }
@@ -2038,7 +2341,7 @@ function CustomerChat() {
                 </div>
 
 
-                {/* Customer messages */}
+                {/* ================= CHAT BODY ================= */}
 
                 <div className="customer-chat-body">
 
@@ -2064,7 +2367,7 @@ function CustomerChat() {
 
                         <Messages
 
-                            messages={conversation.messages}
+                            messages={displayMessages}
 
                             customerView
 
@@ -2073,41 +2376,108 @@ function CustomerChat() {
                     ) : null}
 
 
-                    {busy && (
+                    {/* Instantly display pending customer message */}
 
-                        <p className="muted text-sm p-3">
+                    {pendingMessage && (
 
-                            Sending message...
+                        <div className="message-list customer-messages">
 
-                        </p>
+                            <div className="message-row message-right">
+
+                                <div className="message-column">
+
+                                    <div className="message-sender">
+
+                                        Customer
+
+                                    </div>
+
+
+                                    <div className="bubble">
+
+                                        {pendingMessage.text}
+
+
+                                        <div className="message-time">
+
+                                            Sending...
+
+                                            <Clock3 size={13} />
+
+                                        </div>
+
+                                    </div>
+
+                                </div>
+
+                            </div>
+
+                        </div>
 
                     )}
+
+
+                    {/* Assistant typing indicator */}
+
+                    {busy && (
+
+                        <div
+
+                            className="px-4 py-3 flex items-center gap-2"
+
+                            role="status"
+
+                        >
+
+                            <div className="flex gap-1">
+
+                                <span className="w-2 h-2 rounded-full bg-gray-400 animate-bounce" />
+
+                                <span className="w-2 h-2 rounded-full bg-gray-400 animate-bounce [animation-delay:150ms]" />
+
+                                <span className="w-2 h-2 rounded-full bg-gray-400 animate-bounce [animation-delay:300ms]" />
+
+                            </div>
+
+
+                            <span className="text-xs text-gray-500">
+
+                                {conversation?.owner === "human"
+
+                                    ? "Sending to NDR desk..."
+
+                                    : "Assistant is responding..."
+
+                                }
+
+                            </span>
+
+                        </div>
+
+                    )}
+
 
                     <div ref={bottom} />
 
                 </div>
 
 
-                {error && (
+                {/* ================= ERRORS ================= */}
 
-                    <div className="alert">
+                {(error || sendError) && (
 
-                        {error}
+                    <div className="alert" role="alert">
+
+                        {sendError || error}
 
                     </div>
 
                 )}
 
 
-                {/* Message input */}
+                {/* ================= MESSAGE INPUT ================= */}
 
-                {conversation && (
-
-                    conversation.optOut ||
-
-                    terminal.includes(conversation.status)
-
-                ) ? (
+                {closed ? (
 
                     <div className="customer-closed">
 
@@ -2129,11 +2499,23 @@ function CustomerChat() {
 
                             aria-label="Customer message"
 
-                            placeholder="Type a message"
+                            placeholder={
+
+                                busy
+
+                                    ? "Waiting for response..."
+
+                                    : "Type a message"
+
+                            }
 
                             value={draft}
 
-                            onChange={e => setDraft(e.target.value)}
+                            onChange={event =>
+
+                                setDraft(event.target.value)
+
+                            }
 
                             disabled={!conversation || busy}
 
@@ -2142,14 +2524,20 @@ function CustomerChat() {
 
                         <button
 
+                            type="submit"
+
                             className="send-button"
 
                             aria-label="Send message"
 
                             disabled={
+
                                 !conversation ||
+
                                 !draft.trim() ||
+
                                 busy
+
                             }
 
                         >
@@ -2184,7 +2572,6 @@ function CustomerChat() {
     );
 
 }
-
 
 // ==================== OPERATIONS LAYOUT ====================
 

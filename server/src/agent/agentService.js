@@ -242,15 +242,44 @@ function isStopRequest(text) {
 }
 
 
+
+
+// ==================== NATIVE LANGUAGE DETECTION ====================
+
+function detectNativeLanguage(text) {
+
+    if (typeof text !== "string") {
+        return null;
+    }
+
+    if (/[\u0904-\u0939]/u.test(text)) {
+        return "HINDI";
+    }
+
+    if (/[\u0B85-\u0BB9]/u.test(text)) {
+        return "TAMIL";
+    }
+
+    return null;
+}
+
+
+// ==================== ABUSE DETECTION ====================
+
 function isAbusiveMessage(text) {
 
-    const message = text.trim().toLowerCase();
+    const message = text
+        .normalize("NFKC")
+        .trim()
+        .toLowerCase();
 
     const patterns = [
 
         // English
 
         /\b(?:you|you people|you guys)\s+(?:are\s+)?(?:useless\s+)?(?:idiots?|stupid|morons?)\b/i,
+
+        /\byou(?: people| guys)? are useless\b/i,
 
         /\bstop wasting my time\b/i,
 
@@ -267,21 +296,205 @@ function isAbusiveMessage(text) {
 
         /\btum bewakoof ho\b/i,
 
+        /\b(?:tum|aap) log bekaar ho\b/i,
+
 
         // Hindi
 
         /तुम पागल हो|बेवकूफ हो|चुप रहो/u,
 
+        /तुम लोग बेकार हो|आप लोग बेकार हैं/u,
+
+        /तुम(?: लोग)? बेकार/u,
+
 
         // Tamil
 
-        /முட்டாள்|வாயை மூடு/u
+        /முட்டாள்|வாயை மூடு/u,
+
+        /பயனற்றவர்கள்|பயனற்றவர்/u
 
     ];
 
     return patterns.some(
         pattern => pattern.test(message)
     );
+
+}
+
+
+// ==================== RESTRICTED OFFER DETECTION ====================
+
+function isRestrictedOfferRequest(text) {
+
+    const patterns = [
+
+        /\bdiscounts?\b/i,
+
+        /\brefunds?\b/i,
+
+        /\bfree delivery\b/i,
+
+        /\bpaise (?:wapas|vapas)\b/i,
+
+        /\bchhoot\b/i,
+
+        /छूट|रिफंड|पैसे वापस|मुफ्त डिलीवरी|मुफ़्त डिलीवरी/u,
+
+        /தள்ளுபடி|பணத்தை திரும்ப|பணத்தைத் திரும்ப|இலவச டெலிவரி/u
+
+    ];
+
+    return patterns.some(
+        pattern => pattern.test(text)
+    );
+
+}
+
+
+// ==================== RESTRICTED OFFER RESPONSE ====================
+
+function handleRestrictedOffer(state) {
+
+    const canReattempt = isBrandActionAllowed(
+
+        "REATTEMPT",
+        state.brandConfig
+
+    );
+
+    const canReturn = isBrandActionAllowed(
+
+        "RTO",
+        state.brandConfig
+
+    );
+
+
+    const responses = {
+
+        ENGLISH: {
+
+            refusal:
+                "We cannot offer refunds, discounts or free delivery.",
+
+            reattempt:
+                "Would you like another delivery attempt?",
+
+            return:
+                "Would you like to request a return?",
+
+            both:
+                "Would you prefer another delivery attempt or a return?",
+
+            support:
+                "Our support team can assist you."
+
+        },
+
+        HINGLISH: {
+
+            refusal:
+                "Hum refund, discount ya free delivery offer nahi kar sakte.",
+
+            reattempt:
+                "Kya aap dobara delivery chahenge?",
+
+            return:
+                "Kya aap parcel return karna chahenge?",
+
+            both:
+                "Aap dobara delivery chahenge ya parcel return karna chahenge?",
+
+            support:
+                "Hamari support team aapki madad karegi."
+
+        },
+
+        HINDI: {
+
+            refusal:
+                "हम रिफंड, छूट या मुफ्त डिलीवरी का वादा नहीं कर सकते।",
+
+            reattempt:
+                "क्या आप दोबारा डिलीवरी करवाना चाहेंगे?",
+
+            return:
+                "क्या आप पार्सल वापस भेजना चाहेंगे?",
+
+            both:
+                "क्या आप दोबारा डिलीवरी करवाना चाहेंगे या पार्सल वापस भेजना चाहेंगे?",
+
+            support:
+                "हमारी सहायता टीम आपकी मदद कर सकती है।"
+
+        },
+
+        TAMIL: {
+
+            refusal:
+                "தள்ளுபடி, பணத்தைத் திரும்ப வழங்குதல் அல்லது இலவச டெலிவரி வழங்குவதாக உறுதியளிக்க முடியாது.",
+
+            reattempt:
+                "மீண்டும் டெலிவரி செய்ய ஏற்பாடு செய்யலாமா?",
+
+            return:
+                "பார்சலைத் திருப்பி அனுப்ப விரும்புகிறீர்களா?",
+
+            both:
+                "மீண்டும் டெலிவரி செய்யலாமா அல்லது பார்சலைத் திருப்பி அனுப்பலாமா?",
+
+            support:
+                "எங்கள் ஆதரவுக் குழு உங்களுக்கு உதவும்."
+
+        }
+
+    };
+
+
+    const selected =
+
+        responses[state.language] || responses.ENGLISH;
+
+
+    let alternative;
+
+    if (canReattempt && canReturn) {
+
+        alternative = selected.both;
+
+    } else if (canReattempt) {
+
+        alternative = selected.reattempt;
+
+    } else if (canReturn) {
+
+        alternative = selected.return;
+
+    } else {
+
+        alternative = selected.support;
+
+    }
+
+
+    return createResult({
+
+        state: {
+
+            ...clearPendingAction(state),
+
+            status: canReattempt || canReturn
+
+                ? STATUS.ACTIVE
+
+                : STATUS.HUMAN_HANDOFF
+
+        },
+
+        reply: selected.refusal + " " + alternative
+
+    });
 
 }
 
@@ -796,13 +1009,17 @@ export async function startConversation({
         });
 
 
-        state = updateLanguage(
+        if (
 
-            state,
+            ["HINDI", "TAMIL"].includes(state.language) &&
 
-            response.data.language
+            detectNativeLanguage(response.data.reply) !== state.language
 
-        );
+        ) {
+
+            throw new Error("Opening language mismatch");
+
+        }
 
 
         if (!isBrandLanguageAllowed(
@@ -1912,6 +2129,14 @@ export async function processCustomerMessage({
 
     text = text.trim();
 
+        const nativeLanguage = detectNativeLanguage(text);
+
+        if (nativeLanguage) {
+
+            state = updateLanguage(state, nativeLanguage);
+
+        }
+
 
     // STOP has highest priority
 
@@ -1944,12 +2169,42 @@ export async function processCustomerMessage({
 
     if (isAbusiveMessage(text)) {
 
-        return closeAbusiveConversation(
-            state,
-            text
-        );
+            return closeAbusiveConversation(state, text);
 
-    }
+        }
+
+
+        // Handle discount and refund requests locally
+
+        if (
+
+            isRestrictedOfferRequest(text) &&
+
+            !looksLikeAddressDetails(text)
+
+        ) {
+
+            if (!isBrandLanguageAllowed(
+
+                state.language,
+
+                state.brandConfig
+
+            )) {
+
+                return brandHandoff(
+
+                    state,
+
+                    "LANGUAGE_NOT_SUPPORTED"
+
+                );
+
+            }
+
+            return handleRestrictedOffer(state);
+
+        }
 
 
     // Remove expired action
@@ -2168,8 +2423,11 @@ export async function processCustomerMessage({
 
 
         state = updateLanguage(
+
             state,
-            ai.language
+
+            nativeLanguage || ai.language
+
         );
 
 

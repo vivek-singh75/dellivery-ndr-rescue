@@ -9,14 +9,17 @@ import {
     getShipment
 } from "./tmsClient.js";
 
+
+
 import {
-    getTenantId,
     getConversationByAwb
 } from "./conversationService.js";
 
 import {
     startConversation,
-    withLock
+    withLock,
+    recoverPendingWritesOnce
+
 } from "./conversationOrchestrator.js";
 
 
@@ -47,92 +50,49 @@ export async function pollNdrOnce() {
 
     const apiKey = process.env.TMS_API_KEY;
 
-
     const response = await getNdrEvents(
-
         currentPage,
-
         50,
-
         apiKey
-
     );
 
-
     let started = 0;
-
 
     for (const ndr of response.data) {
 
         if (started >= MAX_NEW_CONVERSATIONS) {
-
             break;
-
         }
-
 
         const existing = await getConversationByAwb(
-
             ndr.awb,
-
             apiKey
-
         );
-
 
         if (existing) {
-
             continue;
-
         }
-
 
         const shipment = await getShipment(
-
             ndr.awb,
-
             apiKey
-
         );
-
 
         if (
-
             shipment.status !== "NDR" ||
-
             shipment.opted_out ||
-
             shipment.next_attempt
-
         ) {
-
             continue;
-
         }
 
-
-        const result = await startConversation({
-
+        await startConversation({
             ndr,
-
             apiKey
-
         });
 
-
         started++;
-
-
-        console.log(
-
-            "[NDR] Opening messages:",
-
-            result.messages.length
-
-        );
-
     }
-
 
     if (started < MAX_NEW_CONVERSATIONS) {
 
@@ -140,18 +100,9 @@ export async function pollNdrOnce() {
 
     }
 
-
-    console.log(
-
-        "[NDR] Conversations created:",
-
-        started
-
-    );
-
+    console.log("[NDR] Conversations created:", started);
 
     return started;
-
 }
 
 
@@ -161,23 +112,17 @@ function getReminderMessage(language) {
 
     const messages = {
 
-        en:
-            "Do you still need help with your delivery? Please let us know.",
+        en: "Do you still need help with your delivery? Please let us know.",
 
-        hinglish:
-            "Kya aapko apni delivery receive karne mein madad chahiye? Kripya reply karein.",
+        hinglish: "Kya aapko apni delivery receive karne mein madad chahiye? Kripya reply karein.",
 
-        hi:
-            "क्या आपको अपनी डिलीवरी में सहायता चाहिए? कृपया जवाब दें।",
+        hi: "क्या आपको अपनी डिलीवरी में सहायता चाहिए? कृपया जवाब दें।",
 
-        ta:
-            "உங்கள் டெலிவரிக்கு உதவி தேவையா? தயவுசெய்து பதிலளிக்கவும்."
+        ta: "உங்கள் டெலிவரிக்கு உதவி தேவையா? தயவுசெய்து பதிலளிக்கவும்."
 
     };
 
-
     return messages[language] || messages.hinglish;
-
 }
 
 
@@ -186,35 +131,22 @@ function getReminderMessage(language) {
 export async function processRemindersOnce({
 
     conversationId = null,
-
     now = new Date()
 
 } = {}) {
 
-    const apiKey = process.env.TMS_API_KEY;
-
-    const tenantId = getTenantId(apiKey);
-
-
     const reminderCutoff = new Date(
-
         now.getTime() - REMINDER_DELAY
-
     );
-
 
     const handoffCutoff = new Date(
-
         now.getTime() - HANDOFF_DELAY
-
     );
 
 
-    // Find only eligible conversations
+    // Find eligible conversations from all tenants
 
     const filter = {
-
-        tenantId,
 
         status: "ACTIVE",
 
@@ -225,35 +157,23 @@ export async function processRemindersOnce({
         "metrics.lastInboundAt": null,
 
         "metrics.firstContactAt": {
-
             $type: "date",
-
             $lte: reminderCutoff
-
         },
 
         $or: [
 
             {
-
-                reminderSent: {
-                    $ne: true
-                }
-
+                reminderSent: { $ne: true }
             },
 
             {
-
                 reminderSent: true,
 
                 reminderSentAt: {
-
                     $type: "date",
-
                     $lte: handoffCutoff
-
                 }
-
             }
 
         ]
@@ -261,32 +181,28 @@ export async function processRemindersOnce({
     };
 
 
-    // Optional: Process only one conversation during testing
+    // Process only a specific conversation during testing
 
     if (conversationId) {
-
         filter._id = conversationId;
-
     }
 
 
     const conversations = await Conversation.find(filter)
-
-        .sort({
-
-            "metrics.firstContactAt": 1
-
-        })
-
+        .sort({ "metrics.firstContactAt": 1 })
         .limit(100);
 
 
     let reminded = 0;
-
     let handedOff = 0;
 
 
     for (const conversation of conversations) {
+
+
+        // Use the conversation's own tenant
+
+        const tenantId = conversation.tenantId;
 
         const key = `${tenantId}:${conversation.awb}`;
 
@@ -295,21 +211,22 @@ export async function processRemindersOnce({
 
             return mongoose.connection.transaction(async session => {
 
-                // Recheck eligibility inside transaction
+
+                // Check eligibility again before making changes
 
                 const current = await Conversation.findOne({
 
                     ...filter,
 
-                    _id: conversation._id
+                    _id: conversation._id,
+
+                    tenantId
 
                 }).session(session);
 
 
                 if (!current) {
-
                     return null;
-
                 }
 
 
@@ -347,9 +264,7 @@ export async function processRemindersOnce({
                     current.reminderSentAt = now;
 
                     current.nextReminderAt = new Date(
-
                         now.getTime() + HANDOFF_DELAY
-
                     );
 
 
@@ -387,9 +302,7 @@ export async function processRemindersOnce({
                     current.reminderSentAt &&
 
                     now.getTime() -
-
                     new Date(current.reminderSentAt).getTime()
-
                     >= HANDOFF_DELAY
 
                 ) {
@@ -419,9 +332,7 @@ export async function processRemindersOnce({
                             type: "HUMAN_HANDOFF",
 
                             payload: {
-
                                 reason: "NO_REPLY_AFTER_REMINDER"
-
                             }
 
                         }],
@@ -435,7 +346,6 @@ export async function processRemindersOnce({
 
                 }
 
-
                 return null;
 
             });
@@ -444,27 +354,19 @@ export async function processRemindersOnce({
 
 
         if (result === "REMINDER_SENT") {
-
             reminded++;
-
         }
 
-
         if (result === "HUMAN_HANDOFF") {
-
             handedOff++;
-
         }
 
     }
 
 
     return {
-
         reminded,
-
         handedOff
-
     };
 
 }
@@ -472,127 +374,182 @@ export async function processRemindersOnce({
 
 // ==================== START BACKGROUND SERVICES ====================
 
+
 export function startBackgroundServices() {
 
-    let polling = false;
+    const pollingEnabled =
 
-    let reminding = false;
-
-
-    async function runPoller() {
-
-        if (polling) {
-
-            return;
-
-        }
+        process.env.ENABLE_BACKGROUND === "true";
 
 
-        polling = true;
+    const remindersEnabled =
+
+        process.env.ENABLE_REMINDERS === undefined
+
+            ? pollingEnabled
+
+            : process.env.ENABLE_REMINDERS === "true";
 
 
-        try {
+    const recoveryEnabled =
 
-            await pollNdrOnce();
-
-        } catch (error) {
-
-            console.error(
-
-                "[NDR] Poll failed:",
-
-                error.name
-
-            );
-
-        } finally {
-
-            polling = false;
-
-        }
-
-    }
+        process.env.ENABLE_WRITE_RECOVERY === "true";
 
 
-    async function runReminders() {
+    const timers = [];
 
-        if (reminding) {
+    let stopped = false;
+
+
+    // Common background worker
+
+    function startWorker(enabled, name, interval, task) {
+
+        if (!enabled) {
 
             return;
 
         }
 
 
-        reminding = true;
+        let running = false;
 
 
-        try {
+        async function run() {
 
-            const result = await processRemindersOnce();
+            if (stopped || running) {
 
-
-            if (result.reminded || result.handedOff) {
-
-                console.log(
-
-                    "[REMINDER]",
-
-                    result
-
-                );
+                return;
 
             }
 
-        } catch (error) {
 
-            console.error(
+            running = true;
 
-                "[REMINDER] Failed:",
 
-                error.name
+            try {
 
-            );
+                await task();
 
-        } finally {
+            } catch (error) {
 
-            reminding = false;
+                console.error(
+
+                    `[${name}] Failed:`,
+
+                    error.name
+
+                );
+
+            } finally {
+
+                running = false;
+
+            }
 
         }
+
+
+        timers.push(
+
+            setInterval(run, interval)
+
+        );
+
+
+        console.log(`[BACKGROUND] ${name} enabled`);
+
+        run();
 
     }
 
 
-    const pollTimer = setInterval(
+    // ================= NDR POLLING =================
 
-        runPoller,
+    startWorker(
 
-        POLL_INTERVAL
+        pollingEnabled,
 
-    );
+        "NDR polling",
 
+        POLL_INTERVAL,
 
-    const reminderTimer = setInterval(
-
-        runReminders,
-
-        30000
+        pollNdrOnce
 
     );
 
 
-    console.log("[BACKGROUND] Services started");
+    // ================= REMINDERS =================
+
+    startWorker(
+
+        remindersEnabled,
+
+        "Reminder service",
+
+        30000,
+
+        async () => {
+
+            const result = await processRemindersOnce();
+
+            if (result.reminded || result.handedOff) {
+
+                console.log("[REMINDER]", result);
+
+            }
+
+        }
+
+    );
 
 
-    runPoller();
+    // ================= WRITE RECOVERY =================
 
-    runReminders();
+    startWorker(
+
+        recoveryEnabled,
+
+        "Write recovery",
+
+        60000,
+
+        async () => {
+
+            const result = await recoverPendingWritesOnce();
+
+
+            if (
+
+                result.recovered ||
+
+                result.pending ||
+
+                result.handedOff ||
+
+                result.errors
+
+            ) {
+
+                console.log("[WRITE RECOVERY]", result);
+
+            }
+
+        }
+
+    );
 
 
     return function stopBackgroundServices() {
 
-        clearInterval(pollTimer);
+        stopped = true;
 
-        clearInterval(reminderTimer);
+
+        for (const timer of timers) {
+
+            clearInterval(timer);
+
+        }
 
 
         console.log("[BACKGROUND] Services stopped");

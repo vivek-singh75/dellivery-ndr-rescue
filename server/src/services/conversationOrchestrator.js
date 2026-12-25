@@ -35,6 +35,10 @@ import {
 
 } from "../agent/conversationState.js";
 
+import {
+    getOperation
+} from "./idempotencyService.js";
+
 
 import {
 
@@ -1312,15 +1316,23 @@ state.brandConfig = await getBrandConfig(
 
             );
 
-        } else if (execution.success) {
-
-
+      } else if (execution.success) {
 
             reply = getSuccessReply(
 
                 execution,
 
                 updatedConversation.language
+
+            );
+
+        } else {
+
+            reply = getWriteStatusReply(
+
+                updatedConversation.language,
+
+                execution.status === "FAILED"
 
             );
 
@@ -1347,3 +1359,570 @@ state.brandConfig = await getBrandConfig(
     });
 
 }
+
+// ==================== WRITE STATUS REPLY ====================
+
+function getWriteStatusReply(language, handedOff = false) {
+
+    const messages = {
+
+        en: [
+
+            "Your request is recorded, but the transport system has not confirmed the update yet.",
+
+            "We could not confirm the update. Our support team will review your request."
+
+        ],
+
+        hinglish: [
+
+            "Aapki request record ho gayi hai, lekin delivery system se confirmation abhi nahi mila hai.",
+
+            "Update confirm nahi ho paya. Hamari support team aapki request check karegi."
+
+        ],
+
+        hi: [
+
+            "आपका अनुरोध दर्ज हो गया है, लेकिन अपडेट की पुष्टि अभी नहीं हुई है।",
+
+            "अपडेट की पुष्टि नहीं हो सकी। हमारी सहायता टीम आपके अनुरोध की जांच करेगी।"
+
+        ],
+
+        ta: [
+
+            "உங்கள் கோரிக்கை பதிவு செய்யப்பட்டுள்ளது. புதுப்பிப்பு இன்னும் உறுதிப்படுத்தப்படவில்லை.",
+
+            "புதுப்பிப்பை உறுதிப்படுத்த முடியவில்லை. எங்கள் ஆதரவுக் குழு உங்கள் கோரிக்கையைச் சரிபார்க்கும்."
+
+        ]
+
+    };
+
+
+    const replies = messages[language] || messages.en;
+
+    return replies[handedOff ? 1 : 0];
+
+}
+
+// ==================== UNCERTAIN WRITE HANDOFF ====================
+
+async function handoffPendingWrite(conversation, apiKey) {
+
+    await updateConversation(
+
+        conversation._id,
+
+        apiKey,
+
+        {
+
+            status: "HUMAN_HANDOFF",
+
+            humanTakeover: true,
+
+            writeBackStatus: "PENDING",
+
+            nextReminderAt: null
+
+        }
+
+    );
+
+
+    // Do not clear pendingAction.
+    // Ops needs the original action for reconciliation.
+
+
+    await addTimelineEvent({
+
+        conversationId: conversation._id,
+
+        apiKey,
+
+        type: "HUMAN_HANDOFF",
+
+        safePayload: {
+
+            reason: "WRITE_RECOVERY_EXHAUSTED",
+
+            operationId:
+                conversation.pendingAction?.operationId,
+
+            intent:
+                conversation.pendingAction?.intent
+
+        }
+
+    });
+
+
+    // Never send additional messages after STOP
+
+    if (!conversation.optOut) {
+
+        await saveReply({
+
+            conversation,
+
+            text: getWriteStatusReply(
+                conversation.language,
+                true
+            ),
+
+            shipment:
+                conversation.tmsSnapshot?.privateContext || {},
+
+            state: null,
+
+            apiKey
+
+        });
+
+    }
+
+
+    return "HANDED_OFF";
+
+}
+
+// ==================== PENDING WRITE RECOVERY ====================
+
+export async function recoverPendingWritesOnce({
+
+    apiKey = process.env.TMS_API_KEY,
+
+    conversationId = null,
+
+    now = new Date()
+
+} = {}) {
+
+
+    const summary = {
+
+        recovered: 0,
+
+        handedOff: 0,
+
+        pending: 0,
+
+        errors: 0
+
+    };
+
+
+    if (!apiKey) {
+
+        return summary;
+
+    }
+
+
+    const MAX_RECOVERY_ATTEMPTS = 2;
+
+    const RECOVERY_DELAY = Number(
+
+        process.env.WRITE_RECOVERY_DELAY_MS || 60000
+
+    );
+
+
+    const tenantId = getTenantId(apiKey);
+
+
+    const filter = {
+
+        tenantId,
+
+        status: "EXECUTING",
+
+        humanTakeover: false,
+
+        "pendingAction.operationId": {
+
+            $type: "string"
+
+        },
+
+        updatedAt: {
+
+            $lte: new Date(
+                now.getTime() - RECOVERY_DELAY
+            )
+
+        },
+
+        $or: [
+
+            { optOut: false },
+
+            { "pendingAction.intent": "OPT_OUT" }
+
+        ]
+
+    };
+
+
+    if (conversationId) {
+
+        filter._id = conversationId;
+
+    }
+
+
+    const conversations = await Conversation.find(filter)
+
+        .sort({ updatedAt: 1 })
+
+        .limit(2);
+
+
+    for (const candidate of conversations) {
+
+
+        const key = `${tenantId}:${candidate.awb}`;
+
+
+        try {
+
+            const result = await withLock(key, async () => {
+
+
+                // STEP 1: Check current conversation
+
+                const current = await Conversation.findOne({
+
+                    ...filter,
+
+                    _id: candidate._id
+
+                });
+
+
+                if (!current) {
+
+                    return null;
+
+                }
+
+
+                const action = current.pendingAction;
+
+                const attempts = action.recoveryAttempts || 0;
+
+
+                const operation = await getOperation(
+
+                    action.operationId,
+
+                    apiKey
+
+                );
+
+
+                // STEP 2: Check recovery limit
+
+                if (
+
+                    attempts >= MAX_RECOVERY_ATTEMPTS &&
+
+                    operation?.status !== "COMPLETED"
+
+                ) {
+
+                    return handoffPendingWrite(
+
+                        current,
+
+                        apiKey
+
+                    );
+
+                }
+
+
+                // STEP 3: Persist recovery attempt
+
+                const nextAttempt = attempts + 1;
+
+
+                await Conversation.updateOne(
+
+                    {
+
+                        _id: current._id,
+
+                        tenantId,
+
+                        status: "EXECUTING",
+
+                        "pendingAction.operationId":
+                            action.operationId
+
+                    },
+
+                    {
+
+                        $set: {
+
+                            "pendingAction.recoveryAttempts":
+                                nextAttempt,
+
+                            "pendingAction.lastRecoveryAt":
+                                new Date()
+
+                        }
+
+                    }
+
+                );
+
+
+                await addTimelineEvent({
+
+                    conversationId: current._id,
+
+                    apiKey,
+
+                    type: "TMS_WRITEBACK_RETRY",
+
+                    safePayload: {
+
+                        operationId: action.operationId,
+
+                        intent: action.intent,
+
+                        attempt: nextAttempt
+
+                    }
+
+                });
+
+
+                // STEP 4: Retry the original approved action
+
+                let execution;
+
+                try {
+
+                    execution = await executeApprovedAction({
+
+                        conversationId: current._id,
+
+                        approvedAction: action,
+
+                        apiKey
+
+                    });
+
+                } catch {
+
+                    // Keep uncertainty if execution throws
+
+                    await addTimelineEvent({
+
+                        conversationId: current._id,
+
+                        apiKey,
+
+                        type: "TMS_ERROR",
+
+                        safePayload: {
+
+                            operationId: action.operationId,
+
+                            reason: "RECOVERY_EXECUTION_ERROR"
+
+                        }
+
+                    });
+
+                }
+
+
+                // STEP 5: Successful recovery
+
+                if (execution?.success) {
+
+
+                    if (
+
+                        !current.optOut &&
+
+                        action.intent !== "OPT_OUT"
+
+                    ) {
+
+                        await saveReply({
+
+                            conversation: current,
+
+                            text: getSuccessReply(
+
+                                execution,
+
+                                current.language
+
+                            ),
+
+                            shipment:
+
+                                current.tmsSnapshot
+                                    ?.privateContext || {},
+
+                            state: null,
+
+                            apiKey
+
+                        });
+
+                    }
+
+
+                    return "RECOVERED";
+
+                }
+
+
+                // STEP 6: Check updated status
+
+                const latest = await getConversationById(
+
+                    current._id,
+
+                    apiKey
+
+                );
+
+
+                if (!latest) {
+
+                    return null;
+
+                }
+
+
+                if (latest.status === "HUMAN_HANDOFF") {
+
+                    if (!latest.optOut) {
+
+                        await saveReply({
+
+                            conversation: latest,
+
+                            text: getWriteStatusReply(
+
+                                latest.language,
+
+                                true
+
+                            ),
+
+                            shipment:
+
+                                latest.tmsSnapshot
+                                    ?.privateContext || {},
+
+                            state: null,
+
+                            apiKey
+
+                        });
+
+                    }
+
+                    return "HANDED_OFF";
+
+                }
+
+
+                if (latest.status !== "EXECUTING") {
+
+                    return null;
+
+                }
+
+
+                // STEP 7: Maximum retries exhausted
+
+                if (nextAttempt >= MAX_RECOVERY_ATTEMPTS) {
+
+                    const latestOperation = await getOperation(
+
+                        action.operationId,
+
+                        apiKey
+
+                    );
+
+
+                    // Known successful write can be reconciled
+                    // during the next recovery cycle.
+
+                    if (latestOperation?.status === "COMPLETED") {
+
+                        return "PENDING";
+
+                    }
+
+
+                    return handoffPendingWrite(
+
+                        latest,
+
+                        apiKey
+
+                    );
+
+                }
+
+
+                return "PENDING";
+
+            });
+
+
+            if (result === "RECOVERED") {
+
+                summary.recovered++;
+
+            }
+
+            if (result === "HANDED_OFF") {
+
+                summary.handedOff++;
+
+            }
+
+            if (result === "PENDING") {
+
+                summary.pending++;
+
+            }
+
+
+        } catch (error) {
+
+            summary.errors++;
+
+            console.error(
+
+                "[WRITE RECOVERY]",
+
+                error.name
+
+            );
+
+        }
+
+    }
+
+
+    return summary;
+
+}
+
+

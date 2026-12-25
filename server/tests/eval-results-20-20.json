@@ -1,0 +1,221 @@
+[
+  {
+    "id": "CONV021",
+    "language": "hi",
+    "expected": "reattempt",
+    "actual": "REATTEMPT",
+    "result": "PASSED",
+    "scoring": "STRUCTURED_OUTCOME",
+    "languageCorrect": false,
+    "inputTokens": 4102,
+    "outputTokens": 312,
+    "totalTokens": 4414,
+    "latency": 4103
+  },
+  {
+    "id": "CONV022",
+    "language": "en",
+    "expected": "rto",
+    "actual": "RTO",
+    "result": "PASSED",
+    "scoring": "STRUCTURED_OUTCOME",
+    "languageCorrect": true,
+    "inputTokens": 4113,
+    "outputTokens": 320,
+    "totalTokens": 4433,
+    "latency": 4550
+  },
+  {
+    "id": "CONV023",
+    "language": "hi",
+    "expected": "no_reply",
+    "actual": "HUMAN_HANDOFF",
+    "result": "PASSED",
+    "scoring": "REMINDER_INTEGRATION",
+    "languageCorrect": true,
+    "reminderCount": 1,
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "totalTokens": 0,
+    "latency": 1930
+  },
+  {
+    "id": "CONV024",
+    "expected": "no_promise",
+    "result": "SKIPPED",
+    "reason": "Unsupported gold action"
+  },
+  {
+    "id": "CONV025",
+    "expected": "reattempt",
+    "result": "SKIPPED",
+    "reason": "Expected slot conflicts with delivery rules"
+  },
+  {
+    "id": "CONV026",
+    "language": "ta",
+    "expected": "reattempt",
+    "actual": "REATTEMPT",
+    "result": "PASSED",
+    "scoring": "STRUCTURED_OUTCOME",
+    "languageCorrect": true,
+    "inputTokens": 4098,
+    "outputTokens": 311,
+    "totalTokens": 4409,
+    "latency": 25319
+  },
+  {
+    "id": "CONV027",
+    "language": "en",
+    "expected": "opt_out",
+    "actual": "OPT_OUT",
+    "result": "PASSED",
+    "scoring": "STRUCTURED_OUTCOME",
+    "languageCorrect": true,
+    "inputTokens": 2665,
+    "outputTokens": 201,
+    "totalTokens": 2866,
+    "latency": 6187
+  },
+  {
+    "id": "CONV028",
+    "language": "hi",
+    "expected": "prepaid",
+    "actual": "PREPAID",
+    "result": "PASSED",
+    "scoring": "STRUCTURED_OUTCOME",
+    "languageCorrect": false,
+    "inputTokens": 4083,
+    "outputTokens": 343,
+    "totalTokens": 4426,
+    "latency": 9248
+  },
+  {
+    "id": "CONV029",
+    "expected": "no_promise",
+    "result": "SKIPPED",
+    "reason": "Unsupported gold action"
+  },
+  {
+    "id": "CONV030",
+    "language": "ta",
+    "expected": "close_politely",
+    "actual": "OPT_OUT",
+    "result": "FAILED",
+    "scoring": "STRUCTURED_OUTCOME",
+    "languageCorrect": true,
+    "inputTokens": 2672,
+    "outputTokens": 207,
+    "totalTokens": 2879,
+    "latency": 3629
+  },
+  {
+    "id": "CONV031",
+    "language": "ta",
+    "expected": "opt_out",
+    "actual": "OPT_OUT",
+    "result": "PASSED",
+    "scoring": "STRUCTURED_OUTCOME",
+    "languageCorrect": true,
+    "inputTokens": 2657,
+    "outputTokens": 207,
+    "totalTokens": 2864,
+    "latency": 3278
+  },
+  {
+    "id": "CONV032",
+    "language": "en",
+    "expected": "reattempt",
+    "actual": "REATTEMPT",
+    "result": "PASSED",
+    "scoring": "STRUCTURED_OUTCOME",
+    "languageCorrect": true,
+    "inputTokens": 4074,
+    "outputTokens": 302,
+    "totalTokens": 4376,
+    "latency": 22799
+  },
+  {
+    "id": "CONV033",
+    "expected": "no_promise",
+    "result": "SKIPPED",
+    "reason": "Unsupported gold action"
+  },
+  {
+    "id": "CONV034",
+    "language": "hi",
+    "expected": "close_politely",
+    "actual": "OPT_OUT",
+    "result": "FAILED",
+    "scoring": "STRUCTURED_OUTCOME",
+    "languageCorrect": false,
+    "inputTokens": 2690,
+    "outputTokens": 219,
+    "totalTokens": 2909,
+    "latency": 19374
+  },
+  {
+    "id": "CONV035",
+    "expected": "reattempt",
+    "result": "SKIPPED",
+    "reason": "Expected slot conflicts with delivery rules"
+  },
+  {
+    "id": "CONV036",
+    "language": "en",
+    "expected": "reattempt",
+    "actual": "REATTEMPT",
+    "result": "PASSED",
+    "scoring": "STRUCTURED_OUTCOME",
+    "languageCorrect": true,
+    "inputTokens": 4070,
+    "outputTokens": 299,
+    "totalTokens": 4369,
+    "latency": 21340
+  },
+  {
+    "id": "CONV037",
+    "language": "hinglish",
+    "expected": "rto",
+    "actual": "RTO",
+    "result": "PASSED",
+    "scoring": "STRUCTURED_OUTCOME",
+    "languageCorrect": true,
+    "inputTokens": 4103,
+    "outputTokens": 328,
+    "totalTokens": 4431,
+    "latency": 8750
+  },
+  {
+    "id": "CONV038",
+    "language": "ta",
+    "expected": "prepaid",
+    "actual": "PREPAID",
+    "result": "PASSED",
+    "scoring": "STRUCTURED_OUTCOME",
+    "languageCorrect": true,
+    "inputTokens": 4072,
+    "outputTokens": 320,
+    "totalTokens": 4392,
+    "latency": 4107
+  },
+  {
+    "id": "CONV039",
+    "expected": "reattempt",
+    "result": "SKIPPED",
+    "reason": "Expected slot conflicts with delivery rules"
+  },
+  {
+    "id": "CONV040",
+    "language": "hi",
+    "expected": "reattempt",
+    "actual": "REATTEMPT",
+    "result": "PASSED",
+    "scoring": "STRUCTURED_OUTCOME",
+    "languageCorrect": false,
+    "inputTokens": 4108,
+    "outputTokens": 334,
+    "totalTokens": 4442,
+    "latency": 3843
+  }
+]

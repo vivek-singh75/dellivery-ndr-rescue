@@ -37,3 +37,11 @@ Thumbs.db
 
 # Test coverage
 coverage/
+
+
+dist/
+
+data/
+
+data/ndr_events.jsonl
+data/sample_conversations.jsonl
