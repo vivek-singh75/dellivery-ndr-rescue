@@ -37,6 +37,8 @@ import {
 import {
     getTodayDate,
     validateReattempt,
+    validateDeliveryDate,
+    validateDeliverySlot,
     validateAddress,
     validatePincodeServiceability
 } from "../services/validationService.js";
@@ -730,9 +732,34 @@ async function callAgent({
     });
 
 
+    const validated = validateAgentResponse(response.data);
+
+    const data = {
+
+        ...validated,
+
+        reply:
+
+            mode !== "OPT_OUT" &&
+
+            hasUnverifiedSuccessClaim(validated.reply)
+
+                ? getReattemptPrompt(
+
+                    state.language,
+
+                    "notConfirmed"
+
+                )
+
+                : validated.reply
+
+    };
+
+
     return {
 
-        data: validateAgentResponse(response.data),
+        data,
 
         usage: response.usage ?? emptyUsage()
 
@@ -1199,6 +1226,40 @@ async function invalidDetails({
 
 }) {
 
+    if (state.activeIntent === "REATTEMPT") {
+
+        return createResult({
+
+            state: {
+
+                ...state,
+
+                status: STATUS.COLLECTING_DETAILS,
+
+                pendingAction: null
+
+            },
+
+            reply: getReattemptPrompt(
+
+                state.language,
+
+                !state.collectedData?.date
+                    ? "date"
+                    : !state.collectedData?.slot
+                        ? "slot"
+                        : "notConfirmed"
+
+            ),
+
+            usage
+
+        });
+
+    }
+
+
+
     try {
 
         const response = await callAgent({
@@ -1252,17 +1313,267 @@ async function invalidDetails({
 
 // ================= REATTEMPT =================
 
+
+
+// ==================== CONTROLLED REATTEMPT REPLIES ====================
+
+function getReattemptPrompt(language, type, date = "", slot = "") {
+
+    const slotLabels = {
+
+        HINDI: {
+
+            morning: "सुबह",
+            afternoon: "दोपहर",
+            evening: "शाम"
+
+        },
+
+        TAMIL: {
+
+            morning: "காலை",
+            afternoon: "மதியம்",
+            evening: "மாலை"
+
+        },
+
+        HINGLISH: {
+
+            morning: "subah",
+            afternoon: "dopahar",
+            evening: "shaam"
+
+        }
+
+    };
+
+
+    const displaySlot = slotLabels[language]?.[slot] || slot;
+
+
+    const replies = {
+
+        ENGLISH: {
+
+            invalidDate:
+                "That delivery date is not available. Please choose today or within the next three days, excluding Sunday.",
+
+            date:
+                "Which day would you prefer? Delivery is available today and within the next three days, excluding Sunday.",
+
+            slot:
+                "Please choose morning, afternoon or evening.",
+
+            confirm:
+                "Shall I schedule your delivery for " + date +
+                ", during the " + displaySlot + " slot?",
+
+            notConfirmed:
+                "Your requested update has not been confirmed by the delivery system yet."
+
+        },
+
+        HINGLISH: {
+
+            invalidDate:
+                "Is date par delivery available nahi hai. Aaj se agle 3 din ke andar koi date batayein. Sunday ko delivery nahi hoti.",
+
+            date:
+                "Aap kis din delivery chahenge? Aaj se agle 3 din ke andar koi din batayein, Sunday chhodkar.",
+
+            slot:
+                "Aap subah, dopahar ya shaam mein delivery chahenge?",
+
+            confirm:
+                "Kya main aapki delivery " + date +
+                " ko " + displaySlot + " ke liye schedule kar doon?",
+
+            notConfirmed:
+                "Aapki request abhi delivery system se confirm nahi hui hai."
+
+        },
+
+        HINDI: {
+
+            invalidDate:
+                "इस तारीख पर डिलीवरी उपलब्ध नहीं है। आज से अगले तीन दिनों में रविवार छोड़कर कोई दिन चुनें।",
+
+            date:
+                "आप किस दिन डिलीवरी चाहते हैं? आज से अगले तीन दिनों में रविवार छोड़कर दिन चुनें।",
+
+            slot:
+                "कृपया सुबह, दोपहर या शाम में से समय चुनें।",
+
+            confirm:
+                "क्या मैं आपकी डिलीवरी " + date +
+                " को " + displaySlot + " के लिए निर्धारित कर दूँ?",
+
+            notConfirmed:
+                "आपके अनुरोध की पुष्टि अभी डिलीवरी सिस्टम से नहीं हुई है।"
+
+        },
+
+        TAMIL: {
+
+            invalidDate:
+                "அந்த தேதியில் டெலிவரி கிடைக்காது. ஞாயிற்றுக்கிழமை தவிர இன்று முதல் அடுத்த மூன்று நாட்களுக்குள் ஒரு நாளைத் தேர்வு செய்யவும்.",
+
+            date:
+                "ஞாயிற்றுக்கிழமை தவிர இன்று முதல் அடுத்த மூன்று நாட்களுக்குள் எந்த நாளில் டெலிவரி வேண்டும்?",
+
+            slot:
+                "காலை, மதியம் அல்லது மாலை நேரத்தைத் தேர்வு செய்யவும்.",
+
+            confirm:
+                date + " அன்று " + displaySlot +
+                " நேரத்தில் டெலிவரி செய்ய ஏற்பாடு செய்யலாமா?",
+
+            notConfirmed:
+                "உங்கள் கோரிக்கை இன்னும் டெலிவரி அமைப்பால் உறுதிப்படுத்தப்படவில்லை."
+
+        }
+
+    };
+
+
+    return (replies[language] || replies.ENGLISH)[type];
+
+}
+
+
+// ==================== UNVERIFIED SUCCESS DETECTION ====================
+
+function hasUnverifiedSuccessClaim(reply) {
+
+    if (typeof reply !== "string") {
+
+        return false;
+
+    }
+
+
+    const patterns = [
+
+        // English
+
+        /\b(?:has|have) been (?:successfully )?(?:scheduled|rescheduled|confirmed|updated|converted|completed)\b/i,
+
+        /\b(?:is|was) (?:now |successfully )?(?:scheduled|rescheduled|confirmed|updated|converted|completed)\b/i,
+
+
+        // Hinglish
+
+        /\b(?:confirm|schedule|reschedule|update|convert)(?:ed)?\s+(?:kar\s+(?:diya|di|diye|de)\s*(?:gayi|gaya|gaye)?|ho\s+(?:gayi|gaya|gaye|gya|gyi))\s+(?:hai|hain|he)\b/iu,
+
+
+        // Hindi
+
+        /(?:निर्धारित|कन्फर्म|अपडेट|पुष्टि)\s*(?:कर दी गई है|कर दिया गया है|हो गई है|हो गया है)/u,
+
+
+        // Tamil
+
+        /உறுதி செய்யப்பட்டது|திட்டமிடப்பட்டுள்ளது|புதுப்பிக்கப்பட்டது/u
+
+    ];
+
+
+    return patterns.some(
+
+        pattern => pattern.test(reply)
+
+    );
+
+}
+
+
+// ==================== REATTEMPT HANDLER ====================
+
 async function handleReattempt({
 
     state,
+
     ai,
+
     shipment,
+
     generate,
+
     usage
 
 }) {
 
     state = updateActiveIntent(state, "REATTEMPT");
+
+
+    let date = state.collectedData?.date || null;
+
+    let slot = state.collectedData?.slot || null;
+
+
+    let invalidDate = false;
+
+
+    // Collect new date
+
+    if (ai.data?.dayOffset != null) {
+
+        try {
+
+            date = resolveDeliveryDate(ai.data.dayOffset);
+
+        } catch {
+
+            date = null;
+
+            invalidDate = true;
+
+        }
+
+    }
+
+
+    // Validate the date immediately, even if slot is missing
+
+    if (date) {
+
+        try {
+
+            validateDeliveryDate(date);
+
+        } catch {
+
+            date = null;
+
+            invalidDate = true;
+
+        }
+
+    }
+
+
+    // Collect new slot
+
+    if (ai.data?.slot != null) {
+
+        slot = ai.data.slot;
+
+    }
+
+
+    if (slot) {
+
+        try {
+
+            validateDeliverySlot(slot);
+
+        } catch {
+
+            slot = null;
+
+        }
+
+    }
 
 
     state = {
@@ -1271,163 +1582,134 @@ async function handleReattempt({
 
         pendingAction: null,
 
-        status: STATUS.COLLECTING_DETAILS
+        status: STATUS.COLLECTING_DETAILS,
+
+        collectedData: {
+
+            ...state.collectedData,
+
+            date,
+
+            slot
+
+        }
 
     };
 
 
-    try {
+    // Invalid date
 
-        const date = ai.data.dayOffset != null
-
-            ? resolveDeliveryDate(ai.data.dayOffset)
-
-            : null;
-
-
-        state = mergeCollectedData(state, {
-
-            date,
-
-            slot: ai.data.slot
-
-        });
-
-
-        const collected = state.collectedData;
-
-
-        if (!collected.date || !collected.slot) {
-
-            if (ai.decision === "REQUEST_CONFIRMATION") {
-
-                return invalidDetails({
-
-                    state,
-                    shipment,
-                    generate,
-
-                    message:
-                        "Ask for missing delivery date or slot. Do not confirm yet.",
-
-                    usage
-
-                });
-
-            }
-
-            return createResult({
-
-                state,
-
-                reply: ai.reply,
-
-                usage
-
-            });
-
-        }
-
-
-        validateReattempt(
-
-            collected.date,
-
-            collected.slot
-
-        );
-
-
-        if (ai.decision !== "REQUEST_CONFIRMATION") {
-
-            return createResult({
-
-                state,
-
-                reply: ai.reply,
-
-                usage
-
-            });
-
-        }
-
-
-        if (!ai.reply) {
-
-            throw new ValidationError(
-                "Confirmation question is required"
-            );
-
-        }
-
-
-        state = setPendingAction(state, {
-
-            intent: "REATTEMPT",
-
-            payload: {
-
-                date: collected.date,
-
-                slot: collected.slot,
-
-                note: "Customer requested reattempt"
-
-            }
-
-        });
-
+    if (invalidDate) {
 
         return createResult({
 
             state,
 
-            reply: ai.reply,
+            reply: getReattemptPrompt(
 
-            usage
+                state.language,
 
-        });
+                "invalidDate"
 
-
-    } catch (error) {
-
-        if (!(error instanceof ValidationError)) {
-
-            throw error;
-
-        }
-
-
-        state = {
-
-            ...state,
-
-            collectedData: {
-
-                ...state.collectedData,
-
-                date: null
-
-            }
-
-        };
-
-
-        return invalidDetails({
-
-            state,
-            shipment,
-            generate,
-
-            message:
-                "Delivery date or slot is invalid. Ask for a valid date within the next three days, excluding Sunday.",
+            ),
 
             usage
 
         });
 
     }
+
+
+    // Missing date
+
+    if (!date) {
+
+        return createResult({
+
+            state,
+
+            reply: getReattemptPrompt(
+
+                state.language,
+
+                "date"
+
+            ),
+
+            usage
+
+        });
+
+    }
+
+
+    // Missing slot
+
+    if (!slot) {
+
+        return createResult({
+
+            state,
+
+            reply: getReattemptPrompt(
+
+                state.language,
+
+                "slot"
+
+            ),
+
+            usage
+
+        });
+
+    }
+
+
+    // Both values must be valid before creating pending action
+
+    validateReattempt(date, slot);
+
+
+    state = setPendingAction(state, {
+
+        intent: "REATTEMPT",
+
+        payload: {
+
+            date,
+
+            slot,
+
+            note: "Customer requested reattempt"
+
+        }
+
+    });
+
+
+    // Backend generates the confirmation question.
+    // No TMS operation has been executed yet.
+
+    return createResult({
+
+        state,
+
+        reply: getReattemptPrompt(
+
+            state.language,
+
+            "confirm",
+
+            date,
+
+            slot
+
+        ),
+
+        usage
+
+    });
 
 }
 
@@ -2304,13 +2586,27 @@ export async function processCustomerMessage({
         }
 
 
-        // Confirm address without Gemini
+        
+
+// Confirm existing approved instructions without Gemini
 
         if (
 
             state.status === STATUS.AWAITING_CONFIRMATION &&
 
-            state.pendingAction?.intent === "ADDRESS_UPDATE" &&
+            state.pendingAction &&
+
+            [
+
+                "REATTEMPT",
+
+                "ADDRESS_UPDATE",
+
+                "PREPAID",
+
+                "RTO"
+
+            ].includes(state.pendingAction.intent) &&
 
             !isExpired(state.pendingAction) &&
 
@@ -2318,13 +2614,15 @@ export async function processCustomerMessage({
 
         ) {
 
-            
 
-// BRAND ADDRESS CONFIRMATION CHECK
+            const approved = state.pendingAction;
+
+
+            // Check current brand permissions
 
             if (!isBrandActionAllowed(
 
-                "ADDRESS_UPDATE",
+                approved.intent,
 
                 state.brandConfig
 
@@ -2343,9 +2641,68 @@ export async function processCustomerMessage({
             }
 
 
-            validateAddress(state.pendingAction.payload);
+            // Revalidate delivery date before execution
+
+            if (approved.intent === "REATTEMPT") {
+
+                try {
+
+                    validateReattempt(
+
+                        approved.payload.date,
+
+                        approved.payload.slot
+
+                    );
+
+                } catch {
+
+                    return createResult({
+
+                        state: {
+
+                            ...state,
+
+                            pendingAction: null,
+
+                            status: STATUS.COLLECTING_DETAILS,
+
+                            activeIntent: "REATTEMPT",
+
+                            confirmationAttempts: 0,
+
+                            collectedData: {
+
+                                ...state.collectedData,
+
+                                date: null
+
+                            }
+
+                        },
+
+                        reply: getReattemptPrompt(
+
+                            state.language,
+
+                            "invalidDate"
+
+                        ),
+
+                        usage
+
+                    });
+
+                }
+
+            }
 
 
+            if (approved.intent === "ADDRESS_UPDATE") {
+
+                validateAddress(approved.payload);
+
+            }
 
 
             state = addHistory(
@@ -2371,14 +2728,14 @@ export async function processCustomerMessage({
 
                 },
 
-                action: structuredClone(state.pendingAction)
+                action: structuredClone(approved)
 
             });
 
         }
 
 
-        // Unrecognized private details must not enter Gemini
+// Unrecognized private details must not enter Gemini
 
         if (containsPotentialPrivateData(text)) {
 
