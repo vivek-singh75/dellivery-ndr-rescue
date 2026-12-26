@@ -1086,7 +1086,7 @@ export async function processCustomerMessage({
         // Do not start a second action. The customer message is already saved.
         if (!stopRequested && conversation.status === STATUS.EXECUTING) {
             const messages = await saveReply({
-                conversation, text: getWriteStatusReply(conversation.language),
+                conversation, text: getWriteStatusReply(conversation.language, false, conversation.pendingAction?.intent),
                 shipment, state, apiKey
             });
             return { messages };
@@ -1378,8 +1378,8 @@ export async function processCustomerMessage({
 
                 updatedConversation.language,
 
-                execution.status === "FAILED"
-
+                execution.status === "FAILED",
+                result.action.intent
             );
 
         }
@@ -1408,7 +1408,28 @@ export async function processCustomerMessage({
 
 // ==================== WRITE STATUS REPLY ====================
 
-function getWriteStatusReply(language, handedOff = false) {
+function getWriteStatusReply(language, handedOff = false, intent = null) {
+    if (intent === "PREPAID") {
+        const messages = {
+            en: [
+                "Your prepaid request is recorded, but the transport system has not confirmed it yet. Please do not pay until you receive verified payment instructions.",
+                "We could not confirm the prepaid request. Please do not make a payment based on this chat. Our support team will review it."
+            ],
+            hinglish: [
+                "Prepaid request record ho gayi hai, lekin confirmation abhi nahi mila hai. Verified payment instructions milne tak payment mat karein.",
+                "Prepaid request confirm nahi ho payi. Is chat ke aadhar par payment mat karein. Support team ise check karegi."
+            ],
+            hi: [
+                "प्रीपेड अनुरोध दर्ज है, लेकिन पुष्टि अभी नहीं मिली है। सत्यापित भुगतान निर्देश मिलने तक भुगतान न करें।",
+                "प्रीपेड अनुरोध की पुष्टि नहीं हो सकी। इस चैट के आधार पर भुगतान न करें। सहायता टीम इसकी जांच करेगी।"
+            ],
+            ta: [
+                "முன்கூட்டிய கட்டண கோரிக்கை பதிவு செய்யப்பட்டுள்ளது. இன்னும் உறுதிப்படுத்தப்படவில்லை. சரிபார்க்கப்பட்ட கட்டண வழிமுறைகள் கிடைக்கும் வரை பணம் செலுத்த வேண்டாம்.",
+                "கட்டண கோரிக்கை உறுதிப்படுத்தப்படவில்லை. இந்த உரையாடலின் அடிப்படையில் பணம் செலுத்த வேண்டாம். உதவி குழு சரிபார்க்கும்."
+            ]
+        };
+        return (messages[language] || messages.en)[handedOff ? 1 : 0];
+    }
 
     const messages = {
 
@@ -1513,10 +1534,7 @@ async function handoffPendingWrite(conversation, apiKey) {
 
             conversation,
 
-            text: getWriteStatusReply(
-                conversation.language,
-                true
-            ),
+            text: getWriteStatusReply(conversation.language, true, conversation.pendingAction?.intent),
 
             shipment:
                 conversation.tmsSnapshot?.privateContext || {},
@@ -1859,13 +1877,7 @@ export async function recoverPendingWritesOnce({
 
                             conversation: latest,
 
-                            text: getWriteStatusReply(
-
-                                latest.language,
-
-                                true
-
-                            ),
+                            text: getWriteStatusReply(latest.language, true, action.intent),
 
                             shipment:
 

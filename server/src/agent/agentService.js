@@ -2395,6 +2395,34 @@ function approveAction(state, ai, usage) {
 }
 
 
+function isAdditionalRequest(text) {
+    return /\b(?:also|as well|in addition|along with|aur|bhi)\b|भी|इसके साथ|மேலும்|கூட/u.test(String(text).toLowerCase()) ||
+        /^(?:yes|haan|haa|ha|हाँ|हां|ஆம்)[,\s]+/iu.test(text);
+}
+
+function isPaymentRequest(text) {
+    return /\b(?:pay online|online pay(?:ment)?|prepaid|pay by upi|upi payment|cod to prepaid)\b|ऑनलाइन भुगतान|प्रीपेड|ஆன்லைன் கட்டணம்|முன்கூட்டியே செலுத்த/iu.test(text);
+}
+
+function isChangeRequestCommand(text) {
+    return ["change request", "nayi request", "nai request", "नई रिक्वेस्ट", "नया अनुरोध", "புதிய கோரிக்கை"]
+        .includes(text.normalize("NFKC").toLowerCase().trim().replace(/[.!?।]+$/u, ""));
+}
+
+function replyWithActionChoice(state, text, shipment, usage = emptyUsage(), historySaved = false) {
+    const labels = {
+        ENGLISH: "One request is already awaiting confirmation. This chat handles one action at a time. Reply YES to confirm the existing request, or CHANGE REQUEST to discard it and choose another. If you need both actions, our support desk can help.",
+        HINGLISH: "Ek request pehle se confirmation ke liye pending hai. Is chat mein ek baar mein ek hi action hota hai. Purani request confirm karne ke liye HAAN likhein, ya doosri request ke liye NAYI REQUEST likhein. Dono actions chahiye to support desk madad kar sakti hai.",
+        HINDI: "एक अनुरोध पहले से पुष्टि के लिए बाकी है। इस चैट में एक बार में एक कार्रवाई हो सकती है। मौजूदा अनुरोध के लिए हाँ लिखें, या उसे छोड़कर दूसरा अनुरोध करने के लिए नया अनुरोध लिखें। दोनों के लिए सहायता टीम से संपर्क करें।",
+        TAMIL: "ஒரு கோரிக்கை ஏற்கனவே உறுதிப்படுத்த காத்திருக்கிறது. ஒரே நேரத்தில் ஒரு கோரிக்கையை மட்டுமே செயல்படுத்த முடியும். தற்போதைய கோரிக்கைக்கு ஆம் அல்லது மாற்ற புதிய கோரிக்கை என எழுதவும். இரண்டும் தேவைப்பட்டால் உதவி குழுவை அணுகவும்."
+    };
+    return createResult({
+        state: historySaved ? state : addHistory(state, "user", sanitizeText(text, shipment)),
+        reply: labels[state.language] || labels.ENGLISH,
+        usage
+    });
+}
+
 // ================= MAIN CUSTOMER PROCESSOR =================
 
 export async function processCustomerMessage({
@@ -2538,7 +2566,28 @@ export async function processCustomerMessage({
 
 
     try {
-
+        if (state.status === STATUS.AWAITING_CONFIRMATION && state.pendingAction) {
+            if (isChangeRequestCommand(text)) {
+                const messages = {
+                    ENGLISH: "The unconfirmed request has been discarded. What would you like to do instead?",
+                    HINGLISH: "Purani unconfirmed request hata di gayi hai. Ab aap kya karwana chahte hain?",
+                    HINDI: "बिना पुष्टि वाला पुराना अनुरोध हटा दिया गया है। अब आप क्या करना चाहते हैं?",
+                    TAMIL: "உறுதிப்படுத்தப்படாத பழைய கோரிக்கை நீக்கப்பட்டது. இப்போது என்ன செய்ய விரும்புகிறீர்கள்?"
+                };
+                return createResult({
+                    state: clearPendingAction(addHistory(state, "user", sanitizeText(text, shipment))),
+                    reply: messages[state.language] || messages.ENGLISH
+                });
+            }
+            if (state.pendingAction.intent !== "PREPAID" &&
+                isAdditionalRequest(text) && isPaymentRequest(text) &&
+                !looksLikeAddressDetails(text)) {
+                if (!isBrandLanguageAllowed(state.language, state.brandConfig)) {
+                    return brandHandoff(state, "LANGUAGE_NOT_SUPPORTED");
+                }
+                return replyWithActionChoice(state, text, shipment);
+            }
+        }
         // ================= ADDRESS BEFORE AI =================
 
         const hasPrivateAddress = looksLikeAddressDetails(text);
@@ -2962,10 +3011,13 @@ export async function processCustomerMessage({
         }
 
 
+        // A second request is not approval to replace the original action.
+        if (state.status === STATUS.AWAITING_CONFIRMATION && state.pendingAction &&
+            deliveryIntents.includes(ai.intent) && ai.intent !== state.pendingAction.intent &&
+            isAdditionalRequest(text)) {
+            return replyWithActionChoice(state, text, shipment, usage, true);
+        }
         // Confirm existing action
-
-
-
         if (ai.decision === "CONFIRM") {
 
             const result = approveAction(

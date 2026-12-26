@@ -17,7 +17,7 @@ try {
         type: { $in: ["TMS_ERROR", "TMS_WRITEBACK_ATTEMPT", "TMS_WRITEBACK_RETRY", "HUMAN_HANDOFF"] }
     }).sort({ createdAt: 1 }).lean();
     console.table(events.map(e => ({
-        event: e.type, status: e.payload?.status, http: e.payload?.statusCode,
+        event: e.type, intent: e.payload?.intent, status: e.payload?.status, http: e.payload?.statusCode,
         error: e.payload?.errorCode, reason: e.payload?.reason, time: e.createdAt
     })));
 } catch (error) {
