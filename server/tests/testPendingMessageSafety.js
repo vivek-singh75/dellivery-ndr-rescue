@@ -47,6 +47,15 @@ try {
     assert.equal(reads, 0);
     assert.equal(writes, 0);
     console.log("Pending message persistence and recovery timer: PASSED");
+    const eta = await processCustomerMessage({ conversationId: pending._id, text: "When will my parcel arrive?", apiKey: key });
+    const afterEta = await Conversation.findById(pending._id).lean();
+    assert.match(eta.messages[0].text, /cannot confirm when/i);
+    assert.match(eta.messages[0].text, /not confirmed/i);
+    assert.equal(afterEta.pendingAction.operationId, operationId);
+    assert.equal(afterEta.updatedAt.getTime(), pending.updatedAt.getTime());
+    assert.equal(reads, 0);
+    assert.equal(writes, 0);
+    console.log("Pending payment ETA clarification without a new TMS action: PASSED");
 
     const returned = await fixture("ACTIVE");
     const rejected = await processCustomerMessage({ conversationId: returned._id, text: "I want delivery tomorrow", apiKey: key });

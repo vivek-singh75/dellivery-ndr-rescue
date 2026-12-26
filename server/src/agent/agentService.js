@@ -2404,6 +2404,69 @@ function isPaymentRequest(text) {
     return /\b(?:pay online|online pay(?:ment)?|prepaid|pay by upi|upi payment|cod to prepaid)\b|ऑनलाइन भुगतान|प्रीपेड|ஆன்லைன் கட்டணம்|முன்கூட்டியே செலுத்த/iu.test(text);
 }
 
+// Detect a requested delivery slot, not simply the word "delivery".
+function isDeliverySchedulingRequest(text) {
+    const value = text.normalize("NFKC").toLowerCase();
+    const date = /\b(?:today|tomorrow|day after tomorrow|aaj|aj|kal|parso|parson|parsu)\b|आज|कल|परसों|இன்று|நாளை|நாளை மறுநாள்/u.test(value);
+    const slot = /\b(?:morning|afternoon|evening|subah|subha|dopahar|dupehar|shaam|sham|saam|sam|slot)\b|सुबह|दोपहर|शाम|காலை|மதியம்|மாலை/u.test(value);
+    const schedule = /\b(?:reschedule|re-?schedule|reattempt|re-?attempt|schedule (?:my |the )?delivery|deliver (?:it )?(?:today|tomorrow)|delivery (?:today|tomorrow))\b|डिलीवरी.*(?:समय बदल|फिर से)|மீண்டும்.*டெலிவரி/u.test(value);
+    return schedule || (date && slot);
+}
+
+function getInitialChoiceReply(state, text, shipment) {
+    const replies = {
+        ENGLISH: "You requested both a delivery slot and prepaid conversion. This chat handles one action at a time. Reply DELIVERY to choose a slot, or PREPAID to request online payment. If you need both changes, our support desk can help. Neither change is confirmed yet.",
+        HINGLISH: "Aap delivery ka slot bhi chahte hain aur online payment bhi. Ek baar mein ek hi action ho sakta hai. Delivery slot ke liye DELIVERY, ya online payment ke liye PREPAID likhein. Dono changes chahiye to support desk se madad lein. Abhi koi change confirm nahi hua hai.",
+        HINDI: "आप डिलीवरी का समय और ऑनलाइन भुगतान दोनों चाहते हैं। एक बार में एक कार्रवाई हो सकती है। डिलीवरी के लिए DELIVERY, ऑनलाइन भुगतान के लिए PREPAID लिखें। दोनों के लिए सहायता टीम से संपर्क करें। अभी कोई बदलाव पुष्टि नहीं हुआ है।",
+        TAMIL: "டெலிவரி நேரத்தையும் ஆன்லைன் கட்டணத்தையும் கோரியுள்ளீர்கள். ஒரு நேரத்தில் ஒரு கோரிக்கை மட்டுமே செயல்படுத்த முடியும். நேரத்தைத் தேர்வு செய்ய DELIVERY அல்லது கட்டணத்திற்கு PREPAID என எழுதவும். இரண்டும் தேவைப்பட்டால் உதவி குழுவை அணுகவும். இதுவரை எந்த மாற்றமும் உறுதியாகவில்லை."
+    };
+    const next = clearPendingAction(addHistory(state, "user", sanitizeText(text, shipment)));
+    return createResult({
+        state: {
+            ...next,
+            status: STATUS.COLLECTING_DETAILS,
+            collectedData: { ...next.collectedData, actionChoicePending: true }
+        },
+        reply: replies[state.language] || replies.ENGLISH
+    });
+}
+
+function handleInitialChoice(state, text, shipment) {
+    const choice = text.normalize("NFKC").toLowerCase().trim().replace(/[.!?।]+$/u, "");
+    if (isChangeRequestCommand(text)) {
+        const messages = {
+            ENGLISH: "No action has been confirmed. What would you like to do instead?",
+            HINGLISH: "Koi action confirm nahi hua hai. Ab aap kya karwana chahte hain?",
+            HINDI: "कोई कार्रवाई पुष्टि नहीं हुई है। अब आप क्या करना चाहते हैं?",
+            TAMIL: "எந்த கோரிக்கையும் உறுதியாகவில்லை. இப்போது என்ன செய்ய விரும்புகிறீர்கள்?"
+        };
+        return createResult({ state: clearPendingAction(addHistory(state, "user", sanitizeText(text, shipment))), reply: messages[state.language] || messages.ENGLISH });
+    }
+    const intent = ["delivery", "delivery first", "reschedule", "डिलीवरी", "டெலிவரி"].includes(choice)
+        ? "REATTEMPT"
+        : ["prepaid", "prepaid first", "online payment", "प्रीपेड", "ऑन்லைன் கட்டணம்"].includes(choice)
+            ? "PREPAID" : null;
+    if (!intent) return getInitialChoiceReply(state, text, shipment);
+    if (!isBrandActionAllowed(intent, state.brandConfig)) return brandHandoff(state, "BRAND_ACTION_NOT_ALLOWED");
+    const next = updateActiveIntent(clearPendingAction(addHistory(state, "user", sanitizeText(text, shipment))), intent);
+    if (intent === "REATTEMPT") {
+        return createResult({
+            state: { ...next, status: STATUS.COLLECTING_DETAILS },
+            reply: getReattemptPrompt(state.language, "date") + " " + getReattemptPrompt(state.language, "slot")
+        });
+    }
+    const replies = {
+        ENGLISH: "Shall I request prepaid conversion only? Please confirm. This will not reschedule your delivery. Do not pay until you receive verified payment instructions.",
+        HINGLISH: "Kya main sirf prepaid conversion ki request kar doon? Confirm karein. Isse delivery reschedule nahi hogi. Verified payment instructions milne tak payment mat karein.",
+        HINDI: "क्या मैं केवल प्रीपेड के लिए अनुरोध करूँ? पुष्टि करें। इससे डिलीवरी का समय नहीं बदलेगा। सत्यापित भुगतान निर्देश मिलने तक भुगतान न करें।",
+        TAMIL: "முன்கூட்டிய கட்டண மாற்றத்தை மட்டும் கோரலாமா? உறுதிப்படுத்தவும். இதனால் டெலிவரி நேரம் மாறாது. சரிபார்க்கப்பட்ட கட்டண வழிமுறைகள் கிடைக்கும் வரை பணம் செலுத்த வேண்டாம்."
+    };
+    return createResult({
+        state: setPendingAction(next, { intent: "PREPAID", payload: {} }),
+        reply: replies[state.language] || replies.ENGLISH
+    });
+}
+
 function isChangeRequestCommand(text) {
     return ["change request", "nayi request", "nai request", "नई रिक्वेस्ट", "नया अनुरोध", "புதிய கோரிக்கை"]
         .includes(text.normalize("NFKC").toLowerCase().trim().replace(/[.!?।]+$/u, ""));
@@ -2566,6 +2629,42 @@ export async function processCustomerMessage({
 
 
     try {
+        const mixedSchedulePayment = isDeliverySchedulingRequest(text) && isPaymentRequest(text) && !looksLikeAddressDetails(text);
+        if (mixedSchedulePayment || state.collectedData?.actionChoicePending) {
+            if (!nativeLanguage && /\b(?:aaj|aj|kal|parso|chah(?:ta|ti|te)?|chahiye|krna|karna|krdo|kardo|aur|shaam|sham)\b/iu.test(text)) {
+                state = updateLanguage(state, "HINGLISH");
+            }
+            if (!isBrandLanguageAllowed(state.language, state.brandConfig)) {
+                return brandHandoff(state, "LANGUAGE_NOT_SUPPORTED");
+            }
+            if (state.status === STATUS.AWAITING_CONFIRMATION && state.pendingAction) {
+                return replyWithActionChoice(state, text, shipment);
+            }
+            if (state.collectedData?.actionChoicePending) {
+                return handleInitialChoice(state, text, shipment);
+            }
+            if (!["REATTEMPT", "PREPAID"].every(intent => isBrandActionAllowed(intent, state.brandConfig))) {
+                return brandHandoff(state, "BRAND_ACTION_NOT_ALLOWED");
+            }
+            return getInitialChoiceReply(state, text, shipment);
+        }
+        // A greeting is not a new date. Reset any expired collected slot and
+        // ask for current details instead of treating "hello" as an invalid date.
+        if (state.status === STATUS.COLLECTING_DETAILS && state.activeIntent === "REATTEMPT" &&
+            /^(?:hi|hello|hey|namaste|namaskar|नमस्ते|வணக்கம்)[.!?।]*$/iu.test(text)) {
+            const date = state.collectedData?.date;
+            let slots = [];
+            try { if (date) slots = getAvailableDeliverySlots(date); } catch {}
+            const next = addHistory(state, "user", sanitizeText(text, shipment));
+            return createResult({
+                state: {
+                    ...next,
+                    collectedData: { ...next.collectedData, date: slots.length ? date : null, slot: null }
+                },
+                reply: slots.length ? getReattemptPrompt(state.language, "availableSlots", date) :
+                    getReattemptPrompt(state.language, "date") + " " + getReattemptPrompt(state.language, "slot")
+            });
+        }
         if (state.status === STATUS.AWAITING_CONFIRMATION && state.pendingAction) {
             if (isChangeRequestCommand(text)) {
                 const messages = {

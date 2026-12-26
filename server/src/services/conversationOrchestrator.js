@@ -1086,7 +1086,7 @@ export async function processCustomerMessage({
         // Do not start a second action. The customer message is already saved.
         if (!stopRequested && conversation.status === STATUS.EXECUTING) {
             const messages = await saveReply({
-                conversation, text: getWriteStatusReply(conversation.language, false, conversation.pendingAction?.intent),
+                conversation, text: getWriteStatusReply(conversation.language, false, conversation.pendingAction?.intent, text),
                 shipment, state, apiKey
             });
             return { messages };
@@ -1408,8 +1408,18 @@ export async function processCustomerMessage({
 
 // ==================== WRITE STATUS REPLY ====================
 
-function getWriteStatusReply(language, handedOff = false, intent = null) {
+function getWriteStatusReply(language, handedOff = false, intent = null, customerText = "") {
     if (intent === "PREPAID") {
+        // Read-only clarification; do not issue another TMS action or promise a date.
+        if (!handedOff && /\b(?:when|eta|delivery date|delivery time|kab(?:tak| tak)?|k[bv] tak|kab aayega|kab ayega|kbtk)\b|कब|कितने दिन|எப்போது/iu.test(customerText)) {
+            const etaReplies = {
+                en: "I cannot confirm when your parcel will arrive from this pending prepaid request. It does not schedule a delivery. Prepaid conversion is not confirmed; please wait for verified payment instructions.",
+                hinglish: "Abhi order kab aayega, confirm nahi bata sakte. Prepaid request se delivery ka slot book nahi hota. Payment conversion bhi confirm nahi hua hai. Verified instructions milne tak payment mat karein.",
+                hi: "अभी पार्सल कब आएगा, इसकी पुष्टि नहीं कर सकते। प्रीपेड अनुरोध से डिलीवरी का समय तय नहीं होता। भुगतान परिवर्तन की भी पुष्टि नहीं हुई है। सत्यापित निर्देश मिलने तक भुगतान न करें।",
+                ta: "பார்சல் எப்போது வரும் என்பதை இப்போது உறுதிப்படுத்த முடியாது. கட்டண மாற்றம் டெலிவரி நேரத்தை நிர்ணயிக்காது. கட்டண மாற்றமும் உறுதியாகவில்லை. சரிபார்க்கப்பட்ட வழிமுறைகள் வரும் வரை பணம் செலுத்த வேண்டாம்."
+            };
+            return etaReplies[language] || etaReplies.en;
+        }
         const messages = {
             en: [
                 "Your prepaid request is recorded, but the transport system has not confirmed it yet. Please do not pay until you receive verified payment instructions.",
