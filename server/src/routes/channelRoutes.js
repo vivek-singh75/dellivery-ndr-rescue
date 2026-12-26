@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import Conversation from "../models/Conversation.js";
 import Message from "../models/Message.js";
 import TimelineEvent from "../models/TimelineEvent.js";
+import { getOperation } from "../services/idempotencyService.js";
 
 import {
     getTenantId,
@@ -789,12 +790,29 @@ async function changeOwner(req, res, owner) {
 
         const humanTakeover = owner === "human";
 
-        if (current.pendingAction?.operationId &&
-            current.writeBackStatus === "PENDING" &&
-            current.status === "HUMAN_HANDOFF") {
+        if (!humanTakeover && /RTO|RETURN/i.test(String(current.tmsSnapshot?.lastKnownShipmentStatus || ""))) {
             return res.status(409).json({
-                message: "An earlier TMS write is uncertain. Reconcile it before transferring ownership."
+                message: "Shipment was verified in the return process. The human desk can assist, but automated delivery actions cannot resume."
             });
+        }
+        if (current.status === "HUMAN_HANDOFF" && current.pendingAction?.operationId) {
+            const operation = await getOperation(current.pendingAction.operationId, apiKey);
+            const needsReconciliation = operation &&
+                ["UNKNOWN", "IN_FLIGHT", "COMPLETED"].includes(operation.status);
+            if (needsReconciliation) {
+                // Keep the desk in control; never discard a possibly executed operation.
+                if (humanTakeover) {
+                    const kept = current.humanTakeover ? current : await updateConversation(
+                        current._id, apiKey, { humanTakeover: true, status: "HUMAN_HANDOFF" }
+                    );
+                    return res.json(await getDetails(kept, true));
+                }
+                return res.status(409).json({
+                    message: "A previous TMS write may have executed. AI cannot resume new actions until it is reconciled. The human desk can still reply."
+                });
+            }
+            // No record, PENDING (not claimed), or FAILED: a new AI session may safely
+            // discard the old approval and require fresh customer confirmation.
         }
 
 

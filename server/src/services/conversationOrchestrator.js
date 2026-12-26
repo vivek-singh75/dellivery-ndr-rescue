@@ -856,7 +856,10 @@ export async function startConversation({
 
                 $set: {
 
-                    "tmsSnapshot.privateContext": privateContext
+                    "tmsSnapshot.privateContext": privateContext,
+                    "tmsSnapshot.lastChatStatusCheckAt": new Date(),
+                    "tmsSnapshot.lastKnownShipmentStatus": shipment.status,
+                    "tmsSnapshot.lastKnownOptedOut": Boolean(shipment.opted_out)
 
                 }
 
@@ -1166,30 +1169,40 @@ export async function processCustomerMessage({
 
             
 
-            // Read actual shipment state before any new AI instruction.
-            let latestShipment;
-            try {
-                latestShipment = await getShipment(conversation.awb, apiKey);
-            } catch {
-                const unavailable = {
-                    en: "I cannot check your shipment right now. Please try again shortly.",
-                    hinglish: "Abhi shipment ki status check nahi ho pa rahi. Kripya thodi der baad koshish karein.",
-                    hi: "अभी पार्सल की स्थिति जांच नहीं पा रहे हैं। कृपया थोड़ी देर बाद कोशिश करें।",
-                    ta: "இப்போது பார்சலின் நிலையைச் சரிபார்க்க முடியவில்லை. சிறிது நேரம் கழித்து முயற்சி செய்யவும்."
-                };
-                const messages = await saveReply({
-                    conversation, text: unavailable[conversation.language] || unavailable.en,
-                    shipment, state, apiKey
-                });
-                return { messages };
+            // Chat may continue while TMS is temporarily unavailable.
+            // Actual approved writes still require their existing live preflight.
+            // Refresh at most once per conversation per two minutes, even after a failure.
+            const snapshot = conversation.tmsSnapshot || {};
+            let latestShipment = snapshot.lastKnownShipmentStatus
+                ? { status: snapshot.lastKnownShipmentStatus, opted_out: snapshot.lastKnownOptedOut === true }
+                : null;
+            const checkedAt = new Date(snapshot.lastChatStatusCheckAt || 0).getTime();
+            if (!Number.isFinite(checkedAt) || Date.now() - checkedAt >= 120000) {
+                const filter = { _id: conversation._id, tenantId: getTenantId(apiKey) };
+                await Conversation.updateOne(filter, {
+                    $set: { "tmsSnapshot.lastChatStatusCheckAt": new Date() }
+                }, { timestamps: false });
+                try {
+                    const checked = await getShipment(conversation.awb, apiKey, { bestEffort: true });
+                    if (checked && typeof checked.status === "string") {
+                        latestShipment = checked;
+                        await Conversation.updateOne(filter, { $set: {
+                            "tmsSnapshot.lastKnownShipmentStatus": checked.status,
+                            "tmsSnapshot.lastKnownOptedOut": Boolean(checked.opted_out)
+                        } }, { timestamps: false });
+                    }
+                } catch {
+                    // Read failure is already logged by tmsClient. Do not block ordinary chat.
+                    // No success, delivery date or write-back is inferred from this failure.
+                }
             }
-            if (latestShipment.opted_out) {
+            if (latestShipment?.opted_out) {
                 await updateConversation(conversationId, apiKey, {
                     optOut: true, status: "OPTED_OUT", nextReminderAt: null
                 });
                 return { messages: [] };
             }
-            if (latestShipment.status !== "NDR") {
+            if (latestShipment?.status && latestShipment.status !== "NDR") {
                 const returned = /RTO|RETURN/i.test(String(latestShipment.status));
                 const replies = {
                     en: returned ? "Your shipment is in the return process. I cannot reschedule it. Our support team can review it." : "This shipment is no longer eligible for a new automated delivery action. Our support team can review it.",
@@ -1211,7 +1224,7 @@ export async function processCustomerMessage({
                     shipment, state: null, apiKey
                 }) };
             }
-            if (latestShipment.address) {
+            if (latestShipment?.address) {
                 const currentAddress = {
                     line1: latestShipment.address.line1 ?? shipment.address?.line1,
                     landmark: latestShipment.address.landmark ?? shipment.address?.landmark,
@@ -1354,7 +1367,15 @@ export async function processCustomerMessage({
 
         
 
-} else if (execution.status === "BLOCKED") {
+} else if (execution.status === "BLOCKED" && execution.reason === "TMS_STATUS_UNAVAILABLE") {
+            const unavailable = {
+                en: "The delivery system is temporarily unavailable. No change was sent. Our support team can review your request.",
+                hinglish: "Delivery system abhi available nahi hai. Koi change nahi bheja gaya hai. Support team aapki request check karegi.",
+                hi: "डिलीवरी सिस्टम अभी उपलब्ध नहीं है। कोई बदलाव नहीं भेजा गया है। सहायता टीम आपके अनुरोध की जांच करेगी।",
+                ta: "டெலிவரி அமைப்பு தற்போது கிடைக்கவில்லை. எந்த மாற்றமும் அனுப்பப்படவில்லை. உதவி குழு கோரிக்கையைச் சரிபார்க்கும்."
+            };
+            reply = unavailable[updatedConversation.language] || unavailable.en;
+        } else if (execution.status === "BLOCKED") {
 
             reply = getBrandHandoffReply(
 

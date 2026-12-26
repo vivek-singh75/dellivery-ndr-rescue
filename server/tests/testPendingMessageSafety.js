@@ -7,6 +7,9 @@ import connectDB from "../src/db/connect.js";
 import Conversation from "../src/models/Conversation.js";
 import Message from "../src/models/Message.js";
 import TimelineEvent from "../src/models/TimelineEvent.js";
+import IdempotencyKey from "../src/models/IdempotencyKey.js";
+import app from "../src/app.js";
+import { getOrCreateKey, claimOperation, markUnknown } from "../src/services/idempotencyService.js";
 import { getTenantId } from "../src/services/conversationService.js";
 import { processCustomerMessage } from "../src/services/conversationOrchestrator.js";
 
@@ -15,11 +18,22 @@ const tenantId = getTenantId(key);
 const originalUrl = process.env.TMS_BASE_URL;
 const ids = [];
 let reads = 0, writes = 0;
+const failedReads = new Set();
+const eligibleReads = new Set();
+let appServer;
+const previousEnv = Object.fromEntries(["TMS_API_KEY", "OPS_ACCESS_TOKEN", "CUSTOMER_LINK_SECRET"].map(k => [k, process.env[k]]));
 const mock = http.createServer((req, res) => {
     if (req.method === "GET") reads++;
     else writes++;
-    res.writeHead(req.method === "GET" ? 200 : 500, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ status: "RTO_CONFIRMED", opted_out: false }));
+    const readFailed = failedReads.has(req.url);
+    const confirmedMockWrite = req.method === "POST" && req.url.endsWith("/payment-mode") &&
+        eligibleReads.has(req.url.slice(0, -"/payment-mode".length));
+    res.writeHead((req.method === "GET" && !readFailed) || confirmedMockWrite ? 200 : 503, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+        status: eligibleReads.has(req.url) || confirmedMockWrite ? "NDR" : "RTO_CONFIRMED",
+        payment_mode: confirmedMockWrite ? "PREPAID_PENDING" : "COD",
+        opted_out: false
+    }));
 });
 try {
     await connectDB();
@@ -66,6 +80,104 @@ try {
     assert.equal(reads, 1);
     assert.equal(writes, 0);
     console.log("RTO guard and no TMS write: PASSED");
+
+    const outage = await fixture("COLLECTING_DETAILS");
+    await Conversation.updateOne({ _id: outage._id }, { $set: { activeIntent: "REATTEMPT" } });
+    failedReads.add("/v1/shipments/" + outage.awb);
+    const beforeReads = reads;
+    const normal = await processCustomerMessage({ conversationId: outage._id, text: "hello", apiKey: key });
+    assert.match(normal.messages[0].text, /Which day/i);
+    assert.equal(reads, beforeReads + 1);
+    const next = await processCustomerMessage({ conversationId: outage._id, text: "hello", apiKey: key });
+    assert.match(next.messages[0].text, /Which day/i);
+    assert.equal(reads, beforeReads + 1);
+    assert.equal(writes, 0);
+    console.log("Chat during full TMS read outage (no extra retry on next turn): PASSED");
+
+    const approvedOperation = randomUUID();
+    await Conversation.updateOne({ _id: outage._id }, { $set: {
+        status: "AWAITING_CONFIRMATION", activeIntent: "PREPAID",
+        pendingAction: { operationId: approvedOperation, intent: "PREPAID", payload: {}, createdAt: new Date() }
+    } });
+    const denied = await processCustomerMessage({ conversationId: outage._id, text: "yes", apiKey: key });
+    assert.match(denied.messages[0].text, /No change was sent/i);
+    const afterOutage = await Conversation.findById(outage._id).lean();
+    assert.equal(afterOutage.status, "HUMAN_HANDOFF");
+    assert.equal(afterOutage.writeBackStatus, "SKIPPED");
+    assert.equal(reads, beforeReads + 4); // 1 optional read + 3 strict approval reads
+    assert.equal(writes, 0);
+    console.log("Confirmed action still blocked when current shipment cannot be verified: PASSED");
+
+    // Test the actual HTTP operator endpoint, rather than updating owner directly.
+    process.env.TMS_API_KEY = key;
+    process.env.OPS_ACCESS_TOKEN = randomUUID();
+    process.env.CUSTOMER_LINK_SECRET = randomUUID();
+    await new Promise(resolve => { appServer = app.listen(0, "127.0.0.1", resolve); });
+    const base = "http://127.0.0.1:" + appServer.address().port;
+    async function transfer(id, owner) {
+        return fetch(base + "/api/ops/conversations/" + id + "/takeover", {
+            method: "POST",
+            headers: { Authorization: "Bearer " + process.env.OPS_ACCESS_TOKEN, "Content-Type": "application/json" },
+            body: JSON.stringify({ owner })
+        });
+    }
+    const unconfirmed = await fixture("HUMAN_HANDOFF", {
+        operationId: randomUUID(), intent: "REATTEMPT", payload: {}, createdAt: new Date()
+    });
+    await Conversation.updateOne({ _id: unconfirmed._id }, { $set: { humanTakeover: true } });
+    const resumed = await transfer(unconfirmed._id, "ai");
+    assert.equal(resumed.status, 200);
+    const resumedBody = await resumed.json();
+    assert.equal(resumedBody.owner, "ai");
+    const afterResume = await Conversation.findById(unconfirmed._id).lean();
+    assert.equal(afterResume.pendingAction, null);
+    assert.equal(afterResume.status, "ACTIVE");
+    assert.ok(afterResume.reminderCycleStartedAt);
+    const resumedOutage = await transfer(outage._id, "ai");
+    assert.equal(resumedOutage.status, 200);
+    await resumedOutage.json();
+    console.log("Real human-to-AI resume: unconfirmed proposal and preflight outage: PASSED");
+    const returnedResume = await transfer(returned._id, "ai");
+    assert.equal(returnedResume.status, 409);
+    assert.match((await returnedResume.json()).message, /return process/i);
+    console.log("AI resume blocked for verified returned shipment: PASSED");
+
+    const unknownId = randomUUID();
+    const uncertain = await fixture("HUMAN_HANDOFF", {
+        operationId: unknownId, intent: "PREPAID", payload: {}, createdAt: new Date()
+    });
+    await Conversation.updateOne({ _id: uncertain._id }, { $set: { humanTakeover: true } });
+    const op = await getOrCreateKey({
+        apiKey: key, operationId: unknownId, awb: uncertain.awb,
+        endpoint: "/v1/shipments/" + uncertain.awb + "/payment-mode", payload: { mode: "prepaid" }
+    });
+    await claimOperation(op.key);
+    await markUnknown(op.key);
+    const blocked = await transfer(uncertain._id, "ai");
+    assert.equal(blocked.status, 409);
+    assert.match((await blocked.json()).message, /reconciled/i);
+    const humanStay = await transfer(uncertain._id, "human");
+    assert.equal(humanStay.status, 200);
+    await humanStay.json();
+    const stillUncertain = await Conversation.findById(uncertain._id).lean();
+    assert.equal(stillUncertain.pendingAction.operationId, unknownId);
+    assert.equal(stillUncertain.humanTakeover, true);
+    assert.equal(writes, 0);
+    assert.equal(reads, beforeReads + 4);
+    console.log("Actual uncertain write stays protected; human desk remains available: PASSED");
+
+    const healthy = await fixture("AWAITING_CONFIRMATION", {
+        operationId: randomUUID(), intent: "PREPAID", payload: {}, createdAt: new Date()
+    });
+    eligibleReads.add("/v1/shipments/" + healthy.awb);
+    const successful = await processCustomerMessage({ conversationId: healthy._id, text: "yes", apiKey: key });
+    const afterHealthy = await Conversation.findById(healthy._id).lean();
+    assert.equal(afterHealthy.status, "RESOLVED");
+    assert.equal(afterHealthy.writeBackStatus, "SYNCED");
+    assert.equal(afterHealthy.outcome.type, "SWITCH_PREPAID");
+    assert.equal(writes, 1);
+    assert.ok(successful.messages[0].text);
+    console.log("Prepaid conversion with healthy mock TMS: one successful write: PASSED");
 } catch (error) {
     console.error("Test failed:", error.message);
     process.exitCode = 1;
@@ -75,6 +187,9 @@ try {
         await TimelineEvent.deleteMany({ conversationId: { $in: ids } });
         await Conversation.deleteMany({ _id: { $in: ids }, tenantId });
     }
+    if (mongoose.connection.readyState === 1) await IdempotencyKey.deleteMany({ tenantId });
+    if (appServer?.listening) await new Promise(resolve => appServer.close(resolve));
+    for (const [k, v] of Object.entries(previousEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     if (mock.listening) await new Promise(resolve => mock.close(resolve));
     if (originalUrl === undefined) delete process.env.TMS_BASE_URL;
     else process.env.TMS_BASE_URL = originalUrl;

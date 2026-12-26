@@ -60,7 +60,8 @@ export async function tmsRequest({
     params,
     data,
     apiKey = process.env.TMS_API_KEY,
-    idempotencyKey
+    idempotencyKey,
+    bestEffort = false
 
 }) {
     if (!apiKey) {
@@ -83,8 +84,9 @@ export async function tmsRequest({
     }
     // Maximum attempts
 
-    const maxAttempts =
-        method === "GET" || idempotencyKey ? 3 : 1;
+    // Only an optional chat status refresh is allowed to skip retries.
+    const fastRead = method === "GET" && bestEffort === true;
+    const maxAttempts = fastRead ? 1 : (method === "GET" || idempotencyKey ? 3 : 1);
 
     // Retry loop
 
@@ -98,7 +100,7 @@ export async function tmsRequest({
 
                 axios({
 
-                    timeout: 12000,
+                    timeout: fastRead ? 2500 : 12000,
 
                     method: method,
 
@@ -119,6 +121,12 @@ export async function tmsRequest({
         } catch (error) {
 
             const status = error.response?.status;
+            const code = typeof error.code === "string" && /^[A-Z0-9_]{1,50}$/.test(error.code)
+                ? error.code : "UNKNOWN";
+            // Log only safe diagnostic metadata. Never log credentials, URL, payload or PII.
+            console.warn("[TMS]", method, "HTTP:", Number.isInteger(status) ? status : "NO_RESPONSE",
+                "code:", code, "attempt:", attempt + "/" + maxAttempts,
+                fastRead ? "(optional chat refresh)" : "");
 
             const isNetworkError =
                 !error.response && !!error.request;
@@ -242,7 +250,7 @@ export async function getAllNdrEvents(apiKey) {
 
 // ==================== GET SHIPMENT ====================
 
-export async function getShipment(awb, apiKey) {
+export async function getShipment(awb, apiKey, { bestEffort = false } = {}) {
 
     return tmsRequest({
 
@@ -250,8 +258,8 @@ export async function getShipment(awb, apiKey) {
 
         path: `/v1/shipments/${awb}`,
 
-        apiKey: apiKey
-
+        apiKey: apiKey,
+        bestEffort
     });
 
 }

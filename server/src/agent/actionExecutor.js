@@ -249,9 +249,9 @@ if (
             });
             await addTimelineEvent({
                 conversationId, apiKey, type: "HUMAN_HANDOFF",
-                safePayload: { reason: "SHIPMENT_NOT_ELIGIBLE_FOR_WRITE", operationId, intent }
+                safePayload: { reason: currentShipment ? "SHIPMENT_NOT_ELIGIBLE_FOR_WRITE" : "TMS_STATUS_UNAVAILABLE", operationId, intent }
             });
-            return { success: false, status: "BLOCKED", intent };
+            return { success: false, status: "BLOCKED", intent, reason: currentShipment ? "SHIPMENT_NOT_ELIGIBLE_FOR_WRITE" : "TMS_STATUS_UNAVAILABLE" };
         }
     }
     // Suppress further outreach immediately for STOP
