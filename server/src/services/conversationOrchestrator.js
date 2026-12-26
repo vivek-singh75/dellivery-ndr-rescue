@@ -320,6 +320,7 @@ async function buildAgentState(conversation, apiKey) {
 
 
     state.activeIntent = conversation.activeIntent;
+    state.prepaidRequestAccepted = conversation.outcome?.type === "SWITCH_PREPAID";
 
     state.pendingAction = conversation.pendingAction;
 
@@ -499,6 +500,7 @@ async function saveAgentState({
             collectedData: state.collectedData,
 
             pendingAction: action || state.pendingAction,
+            ...(action ? { writeBackStatus: "PENDING" } : {}),
 
             confirmationAttempts: state.confirmationAttempts,
 
@@ -629,6 +631,31 @@ async function saveReply({
 // These messages are used only for confirmed TMS results.
 
 function getSuccessReply(result, language) {
+    if (result.intent === "PREPAID" && result.followUpDelivery) {
+        const draft = result.nextAction?.payload;
+        const labels = {
+            en: { morning: "morning", afternoon: "afternoon", evening: "evening" },
+            hi: { morning: "सुबह", afternoon: "दोपहर", evening: "शाम" },
+            hinglish: { morning: "subah", afternoon: "dopahar", evening: "shaam" },
+            ta: { morning: "காலை", afternoon: "மதியம்", evening: "மாலை" }
+        };
+        const slot = draft ? (labels[language] || labels.en)[draft.slot] : "";
+        const replies = {
+            en: "Prepaid conversion request has been accepted. Payment is still pending. " +
+                (draft ? "Shall I now schedule delivery for " + draft.date + ", " + slot + "?" :
+                    "Delivery is not scheduled yet. Which eligible date and slot would you prefer?"),
+            hinglish: "Online payment ki request accept ho gayi hai. Payment abhi pending hai. " +
+                (draft ? "Kya ab delivery " + draft.date + " ko " + slot + " ke liye schedule kar doon?" :
+                    "Delivery abhi schedule nahi hui hai. Kis din aur kis slot mein delivery chahiye?"),
+            hi: "ऑनलाइन भुगतान का अनुरोध स्वीकार हो गया है। भुगतान अभी बाकी है। " +
+                (draft ? "क्या अब " + draft.date + " को " + slot + " में डिलीवरी निर्धारित कर दूँ?" :
+                    "डिलीवरी अभी निर्धारित नहीं हुई है। किस दिन और किस समय डिलीवरी चाहिए?"),
+            ta: "ஆன்லைன் கட்டண கோரிக்கை ஏற்கப்பட்டது. கட்டணம் நிலுவையில் உள்ளது. " +
+                (draft ? draft.date + " அன்று " + slot + " நேரத்தில் டெலிவரி செய்ய ஏற்பாடு செய்யலாமா?" :
+                    "டெலிவரி இன்னும் திட்டமிடப்படவில்லை. எந்த நாளில், எந்த நேரத்தில் டெலிவரி வேண்டும்?")
+        };
+        return replies[language] || replies.en;
+    }
 
     const date = result.outcome?.date;
 
@@ -963,7 +990,8 @@ export async function processCustomerMessage({
 
     conversationId,
     text,
-    apiKey
+    apiKey,
+    clientMessageId
 
 }) {
 
@@ -1041,6 +1069,8 @@ export async function processCustomerMessage({
             apiKey,
 
             sender: "customer",
+
+            clientMessageId,
 
             maskedText: sanitizeMessage(
 

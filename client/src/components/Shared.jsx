@@ -243,7 +243,12 @@ export function Messages({
 
                                 <div className="message-time">
 
-                                    {formatTime(message.createdAt)}
+                                    {message.deliveryStatus === "sending"
+                                        ? "Sending..."
+                                        : message.deliveryStatus === "unconfirmed"
+                                            ? "Not confirmed"
+                                            : formatTime(message.createdAt)}
+                                    {message.deliveryStatus === "sending" && <Clock3 size={13} />}
 
                                 </div>
 

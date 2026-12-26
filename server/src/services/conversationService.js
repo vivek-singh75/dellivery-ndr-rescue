@@ -122,6 +122,7 @@ export async function saveMessage({
     sender,
     maskedText,
     language,
+    clientMessageId,
     channel = "eval_whatsapp"
 
 }) {
@@ -144,6 +145,11 @@ export async function saveMessage({
         sender: sender,
 
         text: maskedText,
+
+        // Accept only a random UUID, not arbitrary text or personal information.
+        ...(typeof clientMessageId === "string" &&
+            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clientMessageId)
+            ? { clientMessageId: clientMessageId.toLowerCase() } : {}),
 
         language: language || conversation.language,
 

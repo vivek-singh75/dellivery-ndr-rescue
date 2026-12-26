@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
     createAddressState,
+    looksLikeAddressDetails,
     collectAddressField
 } from "../src/agent/addressCollector.js";
 
@@ -22,6 +23,13 @@ import {
 
 import ValidationError from "../src/errors/ValidationError.js";
 
+
+assert.equal(looksLikeAddressDetails("11 bje raat ko"), false);
+assert.equal(looksLikeAddressDetails("11 bje raat ka krdo tab"), false);
+assert.equal(looksLikeAddressDetails("11 Shanti Nagar"), true);
+assert.equal(looksLikeAddressDetails("11 bje raat ko, house 302"), true);
+assert.equal(looksLikeAddressDetails("11 bje raat ko pincode 226010"), true);
+console.log("Clock expression is not address PII; actual addresses remain protected: PASSED");
 
 const cases = [
 

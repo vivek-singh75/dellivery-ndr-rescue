@@ -12,6 +12,7 @@ const api = axios.create({
 });
 
 
+
 export const demoMode = false;
 
 
@@ -205,7 +206,7 @@ export async function takeover(id, owner) {
 
 // ==================== OPERATOR MESSAGE ====================
 
-export async function sendOpsMessage(id, text) {
+export async function sendOpsMessage(id, text, clientMessageId) {
 
     return request({
 
@@ -215,7 +216,7 @@ export async function sendOpsMessage(id, text) {
 
         headers: opsHeaders(),
 
-        data: { text }
+        data: { text, clientMessageId }
 
     });
 
@@ -224,7 +225,7 @@ export async function sendOpsMessage(id, text) {
 
 // ==================== CUSTOMER MESSAGE ====================
 
-export async function sendCustomerMessage(id, text) {
+export async function sendCustomerMessage(id, text, clientMessageId) {
 
     return request({
 
@@ -234,7 +235,7 @@ export async function sendCustomerMessage(id, text) {
 
         headers: customerHeaders(),
 
-        data: { text }
+        data: { text, clientMessageId }
 
     });
 

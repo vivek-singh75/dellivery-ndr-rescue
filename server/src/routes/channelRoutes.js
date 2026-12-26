@@ -245,6 +245,8 @@ function formatConversation(conversation, messages, timeline) {
 
             text: message.text,
 
+            ...(message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}),
+
             createdAt: message.createdAt
 
         })),
@@ -700,6 +702,8 @@ router.get("/ops/metrics", asyncRoute(async (req, res) => {
 
 router.get("/ops/conversations/:id", asyncRoute(async (req, res) => {
 
+    res.set("Cache-Control", "no-store");
+
     const conversation = await getConversationById(
 
         req.params.id,
@@ -896,7 +900,7 @@ router.post("/ops/conversations/:id/messages", asyncRoute(async (req, res) => {
 
     const apiKey = getApiKey();
 
-    const { text } = req.body;
+    const { text, clientMessageId } = req.body;
 
 
     if (
@@ -1002,6 +1006,8 @@ router.post("/ops/conversations/:id/messages", asyncRoute(async (req, res) => {
             apiKey,
 
             sender: "human_ops",
+
+            clientMessageId,
 
             maskedText: sanitizeMessage(
 
@@ -1137,7 +1143,7 @@ router.post("/customer/conversations/:id/messages", asyncRoute(async (req, res) 
     }
 
 
-    const { text } = req.body;
+    const { text, clientMessageId } = req.body;
 
 
     if (
@@ -1167,6 +1173,8 @@ router.post("/customer/conversations/:id/messages", asyncRoute(async (req, res) 
         conversationId: id,
 
         text,
+
+        clientMessageId,
 
         apiKey
 

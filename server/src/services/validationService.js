@@ -82,20 +82,21 @@ export function validateDeliverySlot(slot) {
 }
 
 
-// Pilot cutoffs in IST; configurable operational policy can replace these.
-const SLOT_END = { morning: 12, afternoon: 16, evening: 20 };
+// Pilot same-day booking cutoffs in IST, not official TMS slot boundaries.
+// Leave dispatch lead time before the delivery window ends.
+const SLOT_BOOKING_CUTOFF = { morning: 10, afternoon: 14, evening: 17 };
 export function getAvailableDeliverySlots(date, now = new Date()) {
     validateDeliveryDate(date, now);
     if (date !== getTodayDate(now)) return [...VALID_SLOTS];
     const hour = Number(new Intl.DateTimeFormat("en-GB", {
         timeZone: "Asia/Kolkata", hour: "2-digit", hourCycle: "h23"
     }).format(now));
-    return VALID_SLOTS.filter(slot => hour < SLOT_END[slot]);
+    return VALID_SLOTS.filter(slot => hour < SLOT_BOOKING_CUTOFF[slot]);
 }
 export function validateReattempt(date, slot, now = new Date()) {
     validateDeliverySlot(slot);
     if (!getAvailableDeliverySlots(date, now).includes(slot)) {
-        throw new ValidationError("Delivery slot has already ended");
+        throw new ValidationError("Booking for the selected delivery slot has closed");
     }
     return true;
 }

@@ -15,6 +15,7 @@ const MessageSchema = new mongoose.Schema(
       required: true,
     },
     text: { type: String, required: true }, // store PII-masked text only
+    clientMessageId: String, // optional random UI receipt ID, never customer text
     language: String,
     channel: { type: String, default: "eval_whatsapp" },
   },

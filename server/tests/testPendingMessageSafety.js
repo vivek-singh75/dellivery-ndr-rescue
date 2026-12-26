@@ -9,6 +9,7 @@ import Message from "../src/models/Message.js";
 import TimelineEvent from "../src/models/TimelineEvent.js";
 import IdempotencyKey from "../src/models/IdempotencyKey.js";
 import app from "../src/app.js";
+import { getTodayDate } from "../src/services/validationService.js";
 import { getOrCreateKey, claimOperation, markUnknown } from "../src/services/idempotencyService.js";
 import { getTenantId } from "../src/services/conversationService.js";
 import { processCustomerMessage } from "../src/services/conversationOrchestrator.js";
@@ -20,18 +21,30 @@ const ids = [];
 let reads = 0, writes = 0;
 const failedReads = new Set();
 const eligibleReads = new Set();
+const prepaidShipments = new Set();
+const reattemptShipments = new Set();
+const sentWrites = [];
 let appServer;
 const previousEnv = Object.fromEntries(["TMS_API_KEY", "OPS_ACCESS_TOKEN", "CUSTOMER_LINK_SECRET"].map(k => [k, process.env[k]]));
 const mock = http.createServer((req, res) => {
     if (req.method === "GET") reads++;
     else writes++;
     const readFailed = failedReads.has(req.url);
-    const confirmedMockWrite = req.method === "POST" && req.url.endsWith("/payment-mode") &&
-        eligibleReads.has(req.url.slice(0, -"/payment-mode".length));
+    const endpoint = req.url.endsWith("/payment-mode") ? "/payment-mode" :
+        req.url.endsWith("/reattempt") ? "/reattempt" : "";
+    const shipmentPath = endpoint ? req.url.slice(0, -endpoint.length) : req.url;
+    const confirmedMockWrite = req.method === "POST" && endpoint &&
+        eligibleReads.has(shipmentPath) && !reattemptShipments.has(shipmentPath);
+    if (confirmedMockWrite) {
+        sentWrites.push({ endpoint, key: req.headers["idempotency-key"], shipmentPath });
+        if (endpoint === "/payment-mode") prepaidShipments.add(shipmentPath);
+        if (endpoint === "/reattempt") reattemptShipments.add(shipmentPath);
+    }
     res.writeHead((req.method === "GET" && !readFailed) || confirmedMockWrite ? 200 : 503, { "Content-Type": "application/json" });
     res.end(JSON.stringify({
-        status: eligibleReads.has(req.url) || confirmedMockWrite ? "NDR" : "RTO_CONFIRMED",
-        payment_mode: confirmedMockWrite ? "PREPAID_PENDING" : "COD",
+        status: reattemptShipments.has(shipmentPath) ? "REATTEMPT_SCHEDULED" :
+            eligibleReads.has(shipmentPath) ? "NDR" : "RTO_CONFIRMED",
+        payment_mode: prepaidShipments.has(shipmentPath) ? "PREPAID_PENDING" : "COD",
         opted_out: false
     }));
 });
@@ -50,7 +63,10 @@ try {
     }
     const operationId = randomUUID();
     const pending = await fixture("EXECUTING", { operationId, intent: "PREPAID", payload: {} });
-    const reply = await processCustomerMessage({ conversationId: pending._id, text: "Is it done?", apiKey: key });
+    const receiptId = randomUUID();
+    const reply = await processCustomerMessage({ conversationId: pending._id, text: "Is it done?", apiKey: key, clientMessageId: receiptId });
+    const savedReceipt = await Message.findOne({ conversationId: pending._id, sender: "customer" }).lean();
+    assert.equal(savedReceipt.clientMessageId, receiptId);
     const updated = await Conversation.findById(pending._id).lean();
     assert.equal(updated.status, "EXECUTING");
     assert.equal(updated.pendingAction.operationId, operationId);
@@ -86,10 +102,10 @@ try {
     failedReads.add("/v1/shipments/" + outage.awb);
     const beforeReads = reads;
     const normal = await processCustomerMessage({ conversationId: outage._id, text: "hello", apiKey: key });
-    assert.match(normal.messages[0].text, /Which day/i);
+    assert.match(normal.messages[0].text, /Which day|Today's delivery booking has closed/i);
     assert.equal(reads, beforeReads + 1);
     const next = await processCustomerMessage({ conversationId: outage._id, text: "hello", apiKey: key });
-    assert.match(next.messages[0].text, /Which day/i);
+    assert.match(next.messages[0].text, /Which day|Today's delivery booking has closed/i);
     assert.equal(reads, beforeReads + 1);
     assert.equal(writes, 0);
     console.log("Chat during full TMS read outage (no extra retry on next turn): PASSED");
@@ -166,6 +182,34 @@ try {
     assert.equal(reads, beforeReads + 4);
     console.log("Actual uncertain write stays protected; human desk remains available: PASSED");
 
+    const receiptChat = await fixture("HUMAN_HANDOFF");
+    await Conversation.updateOne({ _id: receiptChat._id }, { $set: { humanTakeover: true } });
+    const operatorReceiptId = randomUUID();
+    const operatorResponse = await fetch(base + "/api/ops/conversations/" + receiptChat._id + "/messages", {
+        method: "POST", headers: { Authorization: "Bearer " + process.env.OPS_ACCESS_TOKEN, "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Hello from the desk", clientMessageId: operatorReceiptId })
+    });
+    assert.equal(operatorResponse.status, 200);
+    const operatorChat = await operatorResponse.json();
+    assert.ok(operatorChat.messages.some(m => m.role === "operator" && m.clientMessageId === operatorReceiptId));
+    const customerReceiptId = randomUUID();
+    const customerURL = base + "/api/customer/conversations/" + encodeURIComponent(operatorChat.customerToken);
+    const customerResponse = await fetch(customerURL + "/messages", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Flat 41, Sector 10, pincode 226010", clientMessageId: customerReceiptId })
+    });
+    assert.equal(customerResponse.status, 200);
+    const polled = await fetch(customerURL);
+    assert.equal(polled.status, 200);
+    const customerChat = await polled.json();
+    const addressReceipt = customerChat.messages.find(m => m.clientMessageId === customerReceiptId);
+    assert.equal(addressReceipt.role, "customer");
+    assert.equal(addressReceipt.text, "[PRIVATE_ADDRESS_FIELD]");
+    assert.ok(customerChat.messages.some(m => m.clientMessageId === operatorReceiptId));
+    assert.equal(writes, 0);
+    assert.equal(reads, beforeReads + 4);
+    console.log("Customer and operator receipt IDs survive polling; address remains masked: PASSED");
+
     const healthy = await fixture("AWAITING_CONFIRMATION", {
         operationId: randomUUID(), intent: "PREPAID", payload: {}, createdAt: new Date()
     });
@@ -178,6 +222,61 @@ try {
     assert.equal(writes, 1);
     assert.ok(successful.messages[0].text);
     console.log("Prepaid conversion with healthy mock TMS: one successful write: PASSED");
+
+    // Customer has requested two actions. Simulate a safe validated slot draft even
+    // on Saturdays/Sundays; no AI call and no dependency on today's hour.
+    const nextDate = new Date(getTodayDate() + "T00:00:00Z");
+    nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+    if (nextDate.getUTCDay() === 0) nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+    const draft = { date: nextDate.toISOString().slice(0, 10), slot: "morning" };
+    const firstId = randomUUID();
+    const both = await fixture("AWAITING_CONFIRMATION", {
+        operationId: firstId, intent: "PREPAID", payload: {}, createdAt: new Date()
+    });
+    const bothPath = "/v1/shipments/" + both.awb;
+    eligibleReads.add(bothPath);
+    await Conversation.updateOne({ _id: both._id }, { $set: {
+        activeIntent: "PREPAID",
+        collectedData: { followUpIntent: "REATTEMPT", followUpDeliveryDraft: draft }
+    } });
+    const firstResult = await processCustomerMessage({ conversationId: both._id, text: "yes", apiKey: key });
+    const afterFirst = await Conversation.findById(both._id).lean();
+    assert.equal(afterFirst.status, "AWAITING_CONFIRMATION");
+    assert.equal(afterFirst.outcome.type, "SWITCH_PREPAID");
+    assert.equal(afterFirst.metrics.resolvedAt, null);
+    assert.equal(afterFirst.pendingAction.intent, "REATTEMPT");
+    assert.notEqual(afterFirst.pendingAction.operationId, firstId);
+    assert.equal(afterFirst.pendingAction.payload.date, draft.date);
+    assert.match(firstResult.messages[0].text, /Shall I now schedule delivery/);
+    assert.equal(await TimelineEvent.countDocuments({ conversationId: both._id, type: "CONVERSATION_RESOLVED" }), 0);
+    assert.equal(sentWrites.filter(x => x.shipmentPath === bothPath).length, 1);
+    assert.equal(prepaidShipments.has(bothPath), true);
+    assert.equal(reattemptShipments.has(bothPath), false);
+    console.log("Mixed request: prepaid succeeds; new unapproved delivery proposal remains open: PASSED");
+    const repeatedPayment = await processCustomerMessage({ conversationId: both._id, text: "I also want to pay online", apiKey: key });
+    const afterRepeat = await Conversation.findById(both._id).lean();
+    assert.match(repeatedPayment.messages[0].text, /already accepted/);
+    assert.equal(afterRepeat.pendingAction.operationId, afterFirst.pendingAction.operationId);
+    assert.equal(sentWrites.filter(x => x.shipmentPath === bothPath).length, 1);
+    console.log("Repeated prepaid request does not replace delivery proposal or write again: PASSED");
+
+    // Sending a second confirmation executes only the new slot operation.
+    const final = await processCustomerMessage({ conversationId: both._id, text: "yes", apiKey: key });
+    const afterBoth = await Conversation.findById(both._id).lean();
+    assert.equal(afterBoth.status, "RESOLVED");
+    assert.equal(afterBoth.outcome.type, "RESCHEDULE_SLOT");
+    assert.equal(afterBoth.outcome.date, draft.date);
+    assert.ok(afterBoth.metrics.resolvedAt);
+    assert.equal(afterBoth.pendingAction, null);
+    assert.match(final.messages[0].text, /delivery has been scheduled/);
+    const ownWrites = sentWrites.filter(x => x.shipmentPath === bothPath);
+    assert.deepEqual(ownWrites.map(x => x.endpoint), ["/payment-mode", "/reattempt"]);
+    assert.ok(ownWrites[0].key && ownWrites[1].key && ownWrites[0].key !== ownWrites[1].key);
+    assert.equal(await TimelineEvent.countDocuments({ conversationId: both._id, type: "TMS_WRITEBACK_SUCCESS" }), 2);
+    assert.equal(await TimelineEvent.countDocuments({ conversationId: both._id, type: "CONVERSATION_RESOLVED" }), 1);
+    assert.equal(prepaidShipments.has(bothPath), true);
+    assert.equal(reattemptShipments.has(bothPath), true);
+    console.log("Mixed request: separate confirmation, two distinct idempotent writes, final resolution: PASSED");
 } catch (error) {
     console.error("Test failed:", error.message);
     process.exitCode = 1;

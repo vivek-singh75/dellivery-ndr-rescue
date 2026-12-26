@@ -39,12 +39,14 @@ import {
 } from "lucide-react";
 
 import CustomerSimulator from "./pages/CustomerSimulator.jsx";
+import { useLiveChat } from "./services/useLiveChat.js";
 
 import {
     demoMode,
     listConversations,
     getMetrics,
     getConversation,
+    getOpsConversation,
     takeover,
     sendOpsMessage,
     sendCustomerMessage
@@ -468,109 +470,60 @@ function Header({ title, subtitle, refresh, onMenu }) {
 
 // ==================== CONVERSATION PANEL ====================
 
-function ConversationPanel({
-    conversation,
-    onChange,
-    onClose
-}) {
-
+function ConversationPanel({ conversation: summary, onChange, onClose }) {
     const [tab, setTab] = useState("chat");
     const [draft, setDraft] = useState("");
-    const [busy, setBusy] = useState(false);
+    const [changingOwner, setChangingOwner] = useState(false);
     const [error, setError] = useState("");
-
+    const { conversation, messages, busy: messageBusy, sendError, refreshError,
+        pendingMessage, send, editUnconfirmed, applyWriteResponse } =
+        useLiveChat(summary?.id, getOpsConversation, "operator", summary);
+    const busy = changingOwner || messageBusy;
     const bottom = useRef(null);
 
-
     useEffect(() => {
-
-        setTab("chat");
-        setDraft("");
-        setError("");
-
-    }, [conversation?.id]);
-
-
-    useEffect(() => {
-
-        bottom.current?.scrollIntoView({
-            block: "nearest"
-        });
-
-    }, [conversation?.messages?.length, tab]);
-
+        bottom.current?.scrollIntoView({ block: "nearest" });
+    }, [messages.length, tab]);
 
     if (!conversation) {
-
         return (
-
             <div className="panel empty-panel">
-
                 <MessageSquare size={35} />
-
                 <h3>Select a shipment</h3>
-
-                <p>
-                    View the conversation and shipment timeline here.
-                </p>
-
+                <p>View the conversation and shipment timeline here.</p>
             </div>
-
         );
-
     }
 
-
-    const closed =
-        conversation.optOut ||
-        terminal.includes(conversation.status);
-
+    const closed = conversation.optOut || terminal.includes(conversation.status);
 
     async function action(fn) {
-
-        setBusy(true);
+        if (busy || pendingMessage) return;
+        setChangingOwner(true);
         setError("");
-
         try {
-
-            await fn();
-
-            await onChange();
-
+            const result = await fn();
+            // The targeted response updates the open chat immediately.
+            applyWriteResponse(result);
+            void onChange();
         } catch (error) {
-
             setError(error.message);
-
         } finally {
-
-            setBusy(false);
-
+            setChangingOwner(false);
         }
-
     }
-
 
     async function submit(event) {
-
         event.preventDefault();
-
-        if (!draft.trim() || busy) {
-            return;
-        }
-
-        await action(async () => {
-
-            await sendOpsMessage(
-                conversation.id,
-                draft.trim()
-            );
-
-            setDraft("");
-
-        });
-
+        const text = draft.trim();
+        if (!text || busy || pendingMessage || closed ||
+            conversation.owner !== "human" || conversation.status === "EXECUTING") return;
+        setDraft("");
+        setError("");
+        await send(text, sendOpsMessage);
+        // Do not wait for full inbox and metrics data to display the message.
+        void onChange();
     }
-
 
     return (
 
@@ -723,7 +676,7 @@ function ConversationPanel({
                         {key === "chat" && (
 
                             <span>
-                                {conversation.messages?.length || 0}
+                                {messages.length}
                             </span>
 
                         )}
@@ -756,7 +709,7 @@ function ConversationPanel({
 
                     </div>
 
-                    <Messages messages={conversation.messages} />
+                    <Messages messages={messages} />
 
                     <div ref={bottom} />
 
@@ -777,14 +730,16 @@ function ConversationPanel({
 
             <div className="detail-footer">
 
-                {error && (
-
+                {(error || sendError || refreshError) && (
                     <p className="error-text" role="alert">
-
-                        {error}
-
+                        {error || sendError || refreshError}
                     </p>
-
+                )}
+                {pendingMessage?.deliveryStatus === "unconfirmed" && !closed && (
+                    <button className="button secondary" disabled={busy}
+                        onClick={() => { const text = editUnconfirmed(); if (text !== null) setDraft(text); }}>
+                        Edit unconfirmed message
+                    </button>
                 )}
 
 
@@ -827,13 +782,13 @@ function ConversationPanel({
 
                                 onChange={e => setDraft(e.target.value)}
 
-                                disabled={busy}
+                                disabled={busy || Boolean(pendingMessage)}
 
                             />
 
                             <button
 
-                                disabled={!draft.trim() || busy}
+                                disabled={!draft.trim() || busy || Boolean(pendingMessage)}
 
                                 title="Send message"
 
@@ -852,7 +807,7 @@ function ConversationPanel({
 
                             className="button secondary w-full"
 
-                            disabled={busy}
+                            disabled={busy || Boolean(pendingMessage)}
 
                             onClick={() => action(
                                 () => takeover(conversation.id, "ai")
@@ -887,7 +842,7 @@ function ConversationPanel({
 
                             className="button primary w-full"
 
-                            disabled={busy}
+                            disabled={busy || Boolean(pendingMessage)}
 
                             onClick={() => action(
                                 () => takeover(conversation.id, "human")
@@ -1396,6 +1351,8 @@ function InboxPage({
 
                 <ConversationPanel
 
+                    key={current?.id || "empty"}
+
                     conversation={current}
 
                     onChange={refresh}
@@ -1817,396 +1774,26 @@ function CustomerChat() {
 
 
 function CustomerChatSession({ id }) {
-
-    const [conversation, setConversation] = useState(null);
-
     const [draft, setDraft] = useState("");
-
-    const [error, setError] = useState("");
-
-    const [sendError, setSendError] = useState("");
-
-    const [busy, setBusy] = useState(false);
-
-    const [loading, setLoading] = useState(true);
-
-
-    // Immediately visible customer message
-
-    const [pendingMessage, setPendingMessage] = useState(null);
-
-
-    // Original customer text stays only in frontend memory
-
-    const [originalTexts, setOriginalTexts] = useState(
-        () => new Map()
-    );
-
-
     const bottom = useRef(null);
-
-    const sendingRef = useRef(false);
-
-    const pollingRef = useRef(null);
-
-    const requestVersion = useRef(0);
-
-
-    // ==================== MESSAGE ID ====================
-
-    function getMessageId(message) {
-
-        return String(message.id || message._id || "");
-
-    }
-
-
-    // ==================== REFRESH CONVERSATION ====================
-
-    const refresh = useCallback(async () => {
-
-        // Prevent refresh during message sending
-
-        if (
-            sendingRef.current ||
-            pollingRef.current !== null
-        ) {
-            return;
-        }
-
-
-        const version = ++requestVersion.current;
-
-        pollingRef.current = version;
-
-
-        try {
-
-            const result = await getConversation(id);
-
-
-            // Ignore an outdated API response
-
-            if (version !== requestVersion.current) {
-                return;
-            }
-
-
-            setConversation(result);
-
-            setError("");
-
-        } catch (error) {
-
-            if (version === requestVersion.current) {
-
-                setError(error.message);
-
-            }
-
-        } finally {
-
-            if (pollingRef.current === version) {
-
-                pollingRef.current = null;
-
-            }
-
-            if (version === requestVersion.current) {
-
-                setLoading(false);
-
-            }
-
-        }
-
-    }, [id]);
-
-
-    // ==================== AUTO REFRESH ====================
+    const { conversation, messages: displayMessages, loading, refreshError: error,
+        sendError, busy, pendingMessage, send, editUnconfirmed } =
+        useLiveChat(id, getConversation, "customer");
 
     useEffect(() => {
+        bottom.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, [displayMessages.length, busy]);
 
-        refresh();
-
-        const timer = setInterval(refresh, 5000);
-
-
-        return () => {
-
-            clearInterval(timer);
-
-            requestVersion.current++;
-
-            pollingRef.current = null;
-
-        };
-
-    }, [refresh]);
-
-
-    // ==================== AUTO SCROLL ====================
-
-    useEffect(() => {
-
-        bottom.current?.scrollIntoView({
-
-            behavior: "smooth",
-
-            block: "nearest"
-
-        });
-
-    }, [
-        conversation?.messages?.length,
-        pendingMessage,
-        busy
-    ]);
-
-
-    // ==================== CLOSED STATUS ====================
-
-    const closed = Boolean(
-
-        conversation && (
-
-            conversation.optOut ||
-
-            terminal.includes(conversation.status)
-
-        )
-
-    );
-
-
-    // ==================== SEND CUSTOMER MESSAGE ====================
+    const closed = Boolean(conversation &&
+        (conversation.optOut || terminal.includes(conversation.status)));
 
     async function submit(event) {
-
         event.preventDefault();
-
-
         const text = draft.trim();
-
-
-        if (
-
-            !text ||
-
-            sendingRef.current ||
-
-            !conversation ||
-
-            closed
-
-        ) {
-
-            return;
-
-        }
-
-
-        // Save IDs of existing messages
-
-        const existingIds = new Set(
-
-            (conversation.messages || [])
-                .map(getMessageId)
-
-        );
-
-
-        // Stop duplicate submissions
-
-        sendingRef.current = true;
-
-        const version = ++requestVersion.current;
-
-        pollingRef.current = null;
-
-
-        // STEP 1: Show customer message immediately
-
-        setPendingMessage({
-
-            id: crypto.randomUUID(),
-
-            role: "customer",
-
-            text,
-
-            createdAt: new Date().toISOString()
-
-        });
-
-
-        // STEP 2: Clear typing box immediately
-
+        if (!text || busy || pendingMessage || !conversation || closed) return;
         setDraft("");
-
-        setBusy(true);
-
-        setSendError("");
-
-        setError("");
-
-
-        let failed = false;
-
-
-        try {
-
-            // STEP 3: Send message to backend
-
-            const result = await sendCustomerMessage(
-                id,
-                text
-            );
-
-
-            if (version !== requestVersion.current) {
-
-                return;
-
-            }
-
-
-            if (!Array.isArray(result?.messages)) {
-
-                throw new Error("Invalid conversation response");
-
-            }
-
-
-            // STEP 4: Find newly saved customer message
-
-            const newCustomerMessages = result.messages.filter(
-
-                message =>
-
-                    message.role === "customer" &&
-
-                    getMessageId(message) &&
-
-                    !existingIds.has(getMessageId(message))
-
-            );
-
-
-            // STEP 5: Preserve original customer text locally
-
-            if (newCustomerMessages.length === 1) {
-
-                const messageId = getMessageId(
-                    newCustomerMessages[0]
-                );
-
-
-                setOriginalTexts(previous => {
-
-                    const updated = new Map(previous);
-
-                    updated.set(messageId, text);
-
-                    return updated;
-
-                });
-
-            }
-
-
-            // STEP 6: Update with actual backend messages
-
-            setConversation(result);
-
-            setPendingMessage(null);
-
-
-        } catch (error) {
-
-            if (version !== requestVersion.current) {
-
-                return;
-
-            }
-
-
-            failed = true;
-
-            setPendingMessage(null);
-
-
-            // Restore text if delivery could not be confirmed
-
-            setDraft(text);
-
-            setSendError(
-
-                "Message delivery could not be confirmed. " +
-                "Check the conversation before sending again."
-
-            );
-
-
-        } finally {
-
-            if (version === requestVersion.current) {
-
-                sendingRef.current = false;
-
-                setBusy(false);
-
-
-                if (failed) {
-
-                    refresh();
-
-                }
-
-            }
-
-        }
-
+        await send(text, sendCustomerMessage);
     }
-
-
-    // ==================== DISPLAY MESSAGES ====================
-
-    const displayMessages = (
-
-        conversation?.messages || []
-
-    ).map(message => {
-
-
-        const messageId = getMessageId(message);
-
-
-        // Show original text only in customer's own chat
-
-        if (
-
-            message.role === "customer" &&
-
-            originalTexts.has(messageId)
-
-        ) {
-
-            return {
-
-                ...message,
-
-                text: originalTexts.get(messageId)
-
-            };
-
-        }
-
-
-        return message;
-
-    });
-
 
     // ==================== CUSTOMER UI ====================
 
@@ -2390,50 +1977,9 @@ function CustomerChatSession({ id }) {
                     ) : null}
 
 
-                    {/* Instantly display pending customer message */}
-
-                    {pendingMessage && (
-
-                        <div className="message-list customer-messages">
-
-                            <div className="message-row message-right">
-
-                                <div className="message-column">
-
-                                    <div className="message-sender">
-
-                                        Customer
-
-                                    </div>
-
-
-                                    <div className="bubble">
-
-                                        {pendingMessage.text}
-
-
-                                        <div className="message-time">
-
-                                            Sending...
-
-                                            <Clock3 size={13} />
-
-                                        </div>
-
-                                    </div>
-
-                                </div>
-
-                            </div>
-
-                        </div>
-
-                    )}
-
-
                     {/* Assistant typing indicator */}
 
-                    {busy && (
+                    {busy && !closed && (
 
                         <div
 
@@ -2458,7 +2004,7 @@ function CustomerChatSession({ id }) {
 
                                 {conversation?.owner === "human"
 
-                                    ? "Sending to NDR desk..."
+                                    ? (pendingMessage ? "Sending to NDR desk..." : "Message received by NDR desk")
 
                                     : "Assistant is responding..."
 
@@ -2489,6 +2035,13 @@ function CustomerChatSession({ id }) {
                 )}
 
 
+                {pendingMessage?.deliveryStatus === "unconfirmed" && !closed && (
+                    <button className="button secondary m-3" disabled={busy}
+                        onClick={() => { const text = editUnconfirmed(); if (text !== null) setDraft(text); }}>
+                        Edit unconfirmed message
+                    </button>
+                )}
+
                 {/* ================= MESSAGE INPUT ================= */}
 
                 {closed ? (
@@ -2517,7 +2070,7 @@ function CustomerChatSession({ id }) {
 
                                 busy
 
-                                    ? "Waiting for response..."
+                                    ? (pendingMessage ? "Sending message..." : "Waiting for response...")
 
                                     : "Type a message"
 
@@ -2531,7 +2084,7 @@ function CustomerChatSession({ id }) {
 
                             }
 
-                            disabled={!conversation || busy}
+                            disabled={!conversation || busy || Boolean(pendingMessage)}
 
                         />
 
@@ -2550,7 +2103,7 @@ function CustomerChatSession({ id }) {
 
                                 !draft.trim() ||
 
-                                busy
+                                busy || Boolean(pendingMessage)
 
                             }
 

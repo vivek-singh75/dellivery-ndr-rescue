@@ -77,6 +77,14 @@ export function hasAddressIntent(text) {
 }
 
 
+// A narrow whole-message time expression, not a general PII bypass.
+// Explicit address/landmark/pincode patterns below still take precedence.
+export function isClockTimeRequest(text) {
+    const value = normalizeAddressDigits(text).trim().toLowerCase()
+        .replace(/[\s.!?।\p{Extended_Pictographic}\uFE0F]+$/gu, "");
+    return /^(?:(?:aaj|aj|kal|parso|today|tomorrow|आज|कल|இன்று|நாளை)\s+)?(?:(?:(?:raat|rat|night|subah|shaam|sham|saam|रात|सुबह|शाम|இரவு)\s+)?(?:[01]?\d|2[0-3])(?::[0-5]\d)?\s*(?:bje|baje|bajey|am|pm|बजे|மணி)(?:\s+(?:raat|rat|night|subah|shaam|sham|saam|रात|सुबह|शाम|இரவு))?|raat|rat|night|रात|இரவு)(?:\s+(?:me|mein|mai|ko|ka|par|krdo|kardo|kro|kar\s+do|tab|please|bhi|hi|में|को|कर\s+दो))*$/iu.test(value);
+}
+
 // Detect private address details before AI call
 
 export function looksLikeAddressDetails(text) {
@@ -91,7 +99,8 @@ export function looksLikeAddressDetails(text) {
         (
             /^\d{1,5}[a-z]?(?:[-/]\d{1,5}[a-z]?)?\s+.+/iu.test(value) &&
 
-            !/^\d+\s*(?:days?|din|hours?|ghante|minutes?|min|pm|am|baje)\b/iu.test(value)
+            !/^\d+\s*(?:days?|din|hours?|ghante|minutes?|min|pm|am|baje)\b/iu.test(value) &&
+            !isClockTimeRequest(value)
         ) ||
 
         PIN_LABEL.test(value) ||

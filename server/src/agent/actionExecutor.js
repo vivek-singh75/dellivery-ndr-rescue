@@ -12,7 +12,8 @@ import {
     getOperation
 } from "../services/idempotencyService.js";
 import { getShipment } from "../services/tmsClient.js";
-import { isAllowedAddressCity } from "../services/validationService.js";
+import { isAllowedAddressCity, validateReattempt } from "../services/validationService.js";
+import { randomUUID } from "node:crypto";
 
 
 import {
@@ -531,7 +532,27 @@ if (
     }
 
 
-    // STEP 6: Successful write-back
+    // STEP 6: Successful write-back.
+    // A mixed prepaid+delivery request is not resolved after only its first write.
+    const followUpDelivery = intent === "PREPAID" &&
+        conversation.collectedData?.followUpIntent === "REATTEMPT";
+    let nextAction = null;
+    if (followUpDelivery) {
+        finalStatus = "COLLECTING_DETAILS";
+        const draft = conversation.collectedData?.followUpDeliveryDraft;
+        try {
+            if (draft?.date && draft?.slot) {
+                validateReattempt(draft.date, draft.slot);
+                // Fresh id and explicit second confirmation. Never execute this here.
+                nextAction = {
+                    operationId: randomUUID(), intent: "REATTEMPT",
+                    payload: { date: draft.date, slot: draft.slot, note: "Customer requested reattempt" },
+                    createdAt: new Date()
+                };
+                finalStatus = "AWAITING_CONFIRMATION";
+            }
+        } catch { /* Date/slot expired or invalid; ask again instead. */ }
+    }
 
     const metrics = conversation.metrics?.toObject
         ? conversation.metrics.toObject()
@@ -553,12 +574,13 @@ if (
 
             optOut: intent === "OPT_OUT",
 
-            pendingAction: null,
-
-            activeIntent: null,
-
-            collectedData: {},
-
+            pendingAction: nextAction,
+            activeIntent: followUpDelivery ? "REATTEMPT" : null,
+            collectedData: followUpDelivery ? {
+                date: nextAction?.payload.date || null,
+                slot: nextAction?.payload.slot || null,
+                prepaidRequestAccepted: true
+            } : {},
             confirmationAttempts: 0,
 
             nextReminderAt: null,
@@ -567,7 +589,7 @@ if (
 
                 ...metrics,
 
-                resolvedAt: new Date()
+                resolvedAt: followUpDelivery ? null : new Date()
 
             }
 
@@ -598,22 +620,17 @@ if (
     });
 
 
-    await addTimelineEvent({
-
-        conversationId,
-        apiKey,
-
-        type: "CONVERSATION_RESOLVED",
-
-        safePayload: {
-
-            status: finalStatus,
-
-            outcome: outcome.type
-
-        }
-
-    });
+    if (!followUpDelivery) {
+        await addTimelineEvent({
+            conversationId, apiKey, type: "CONVERSATION_RESOLVED",
+            safePayload: { status: finalStatus, outcome: outcome.type }
+        });
+    } else if (nextAction) {
+        await addTimelineEvent({
+            conversationId, apiKey, type: "ACTION_PROPOSED",
+            safePayload: { intent: "REATTEMPT", operationId: nextAction.operationId }
+        });
+    }
 
 
     // STEP 8: Return final result
@@ -629,6 +646,8 @@ if (
         duplicate: result.duplicate || false,
 
         outcome: outcome,
+        followUpDelivery,
+        nextAction,
 
         data: result.data
 

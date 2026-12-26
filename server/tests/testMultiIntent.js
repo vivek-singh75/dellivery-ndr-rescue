@@ -14,7 +14,7 @@ const state = setPendingAction(createConversationState({
 }), {
     intent: "REATTEMPT",
     payload: { date: date.toISOString().slice(0, 10), slot: "morning" }
-});
+}); 
 const first = await processCustomerMessage({
     state, text: "yes also i want to pay online", generate
 });
@@ -40,6 +40,77 @@ assert.equal(mixed.action, null);
 assert.equal(mixed.state.pendingAction, null);
 assert.equal(mixed.state.collectedData.actionChoicePending, true);
 assert.match(mixed.reply, /DELIVERY.*PREPAID/);
+const reported = await processCustomerMessage({
+    state: fresh, text: "aaj saam me krdo aur ha mujhe payment online krna hai", generate
+});
+assert.equal(reported.action, null);
+assert.equal(reported.state.pendingAction, null);
+assert.equal(reported.state.collectedData.actionChoicePending, true);
+assert.match(reported.reply, /DELIVERY.*PREPAID/);
+console.log("Exact payment-online word order and saam spelling: PASSED");
+const overnight = setPendingAction(fresh, {
+    intent: "REATTEMPT", payload: { date: "2026-12-25", slot: "evening" }
+});
+overnight.pendingAction.createdAt = new Date(Date.now() - 20 * 60 * 60 * 1000);
+const overnightMixed = await processCustomerMessage({
+    state: overnight, text: "hhaa krdo aur paymnet mode prepaid kro", generate
+});
+assert.equal(overnightMixed.action, null);
+assert.equal(overnightMixed.state.pendingAction, null);
+assert.equal(overnightMixed.state.collectedData.actionChoicePending, true);
+assert.equal(overnightMixed.state.collectedData.mixedDeliveryDraft, null);
+assert.match(overnightMixed.reply, /expire/);
+const overnightYes = await processCustomerMessage({ state: overnightMixed.state, text: "haa kro", generate });
+assert.equal(overnightYes.action, null);
+assert.equal(overnightYes.state.pendingAction, null);
+const overnightChoice = await processCustomerMessage({ state: overnightMixed.state, text: "PREPAID", generate });
+assert.equal(overnightChoice.state.pendingAction.intent, "PREPAID");
+assert.equal(overnightChoice.state.collectedData.followUpIntent, "REATTEMPT");
+assert.equal(overnightChoice.state.collectedData.followUpDeliveryDraft, null);
+const overnightApproval = await processCustomerMessage({ state: overnight, text: "hhaa krdo", generate });
+assert.equal(overnightApproval.action, null);
+assert.equal(overnightApproval.state.pendingAction, null);
+assert.equal(overnightApproval.state.activeIntent, "REATTEMPT");
+const expiredChoice = await processCustomerMessage({
+    state: { ...overnight, collectedData: { ...overnight.collectedData, prepaidFirstChoicePending: true } },
+    text: "PREPAID FIRST", generate
+});
+assert.equal(expiredChoice.state.pendingAction.intent, "PREPAID");
+assert.equal(expiredChoice.state.collectedData.followUpIntent, "REATTEMPT");
+assert.equal(expiredChoice.state.collectedData.followUpDeliveryDraft, null);
+const noPendingMixed = await processCustomerMessage({
+    state: { ...fresh, status: "COLLECTING_DETAILS", activeIntent: "REATTEMPT" },
+    text: "hhaa krdo aur paymnet mode prepaid kro", generate
+});
+assert.equal(noPendingMixed.state.collectedData.actionChoicePending, true);
+assert.equal(noPendingMixed.action, null);
+console.log("Overnight expired proposal and prepaid continuation: PASSED");
+// Reproduce the first half of the transcript at 11:13 PM IST.
+const RealDate = globalThis.Date;
+let fixed = RealDate.parse("2026-12-25T17:43:00Z");
+globalThis.Date = class extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [fixed])); }
+    static now() { return fixed; }
+};
+try {
+    let night = { ...fresh, status: "COLLECTING_DETAILS", activeIntent: "REATTEMPT" };
+    for (const text of ["11 bje raat ko", "Aaj 11 bje raat ka krdo tab 🫩", "Aaj 11 bje raat ko", "Aaj", "Raat me"]) {
+        const response = await processCustomerMessage({ state: night, text, generate });
+        assert.equal(response.action, null);
+        assert.equal(response.state.pendingAction, null);
+        assert.equal(response.state.status, "COLLECTING_DETAILS");
+        assert.match(response.reply, /booking band|raat ki delivery book nahi ho sakti/);
+        assert.doesNotMatch(response.reply, /schedule kar doon/);
+        night = response.state;
+    }
+    fixed = RealDate.parse("2026-12-26T12:22:00Z"); // 5:52 PM IST
+    const late = await processCustomerMessage({ state: fresh,
+        text: "aaj saam me krdo aur ha mujhe payment online krna hai", generate });
+    assert.equal(late.action, null);
+    assert.equal(late.state.collectedData.mixedDeliveryDraft, null);
+    assert.match(late.reply, /booking band/);
+} finally { globalThis.Date = RealDate; }
+console.log("Exact late-night conversation and same-day cutoff: PASSED");
 const ambiguousYes = await processCustomerMessage({ state: mixed.state, text: "haa", generate });
 assert.equal(ambiguousYes.action, null);
 assert.equal(ambiguousYes.state.pendingAction, null);
@@ -48,9 +119,26 @@ const prepaidChoice = await processCustomerMessage({ state: mixed.state, text: "
 assert.equal(prepaidChoice.action, null);
 assert.equal(prepaidChoice.state.pendingAction.intent, "PREPAID");
 assert.equal(prepaidChoice.state.collectedData.actionChoicePending, undefined);
+assert.equal(prepaidChoice.state.collectedData.followUpIntent, "REATTEMPT");
 assert.match(prepaidChoice.reply, /reschedule nahi hogi/);
 const acceptedPrepaid = await processCustomerMessage({ state: prepaidChoice.state, text: "haa", generate });
 assert.equal(acceptedPrepaid.action.intent, "PREPAID");
+assert.equal(acceptedPrepaid.state.collectedData.followUpIntent, "REATTEMPT");
+const onlyPrepaid = await processCustomerMessage({ state: mixed.state, text: "PREPAID ONLY", generate });
+assert.equal(onlyPrepaid.state.pendingAction.intent, "PREPAID");
+assert.equal(onlyPrepaid.state.collectedData.followUpIntent, undefined);
+const firstPayment = await processCustomerMessage({ state: first.state, text: "PREPAID FIRST", generate });
+assert.equal(firstPayment.action, null);
+assert.equal(firstPayment.state.pendingAction.intent, "PREPAID");
+assert.notEqual(firstPayment.state.pendingAction.operationId, state.pendingAction.operationId);
+assert.equal(firstPayment.state.collectedData.followUpDeliveryDraft.date, state.pendingAction.payload.date);
+const laterSlot = await processCustomerMessage({
+    state: onlyPrepaid.state, text: "yes also deliver tomorrow morning", generate
+});
+assert.equal(laterSlot.action, null);
+assert.equal(laterSlot.state.pendingAction.operationId, onlyPrepaid.state.pendingAction.operationId);
+assert.equal(laterSlot.state.collectedData.followUpIntent, "REATTEMPT");
+console.log("Prepaid-first continuation and standalone prepaid isolation: PASSED");
 const deliveryChoice = await processCustomerMessage({ state: mixed.state, text: "DELIVERY", generate });
 assert.equal(deliveryChoice.action, null);
 assert.equal(deliveryChoice.state.pendingAction, null);
@@ -77,6 +165,68 @@ assert.equal(stale.state.collectedData.date, null);
 assert.equal(stale.state.collectedData.slot, null);
 assert.doesNotMatch(stale.reply, /Is date par delivery available nahi hai/i);
 console.log("Greeting with stale collected date: PASSED");
+// Reproduce the live multi-turn case: the date was collected before the slot.
+const collectedDate = date.toISOString().slice(0, 10);
+const withDate = {
+    ...fresh, activeIntent: "REATTEMPT", status: "COLLECTING_DETAILS",
+    collectedData: { ...fresh.collectedData, date: collectedDate, slot: null }
+};
+const collectedMixed = await processCustomerMessage({
+    state: withDate, text: "subah kaa krdo aur haa paymernt ko prepaid kro", generate
+});
+assert.equal(collectedMixed.state.collectedData.actionChoicePending, true);
+assert.equal(collectedMixed.action, null);
+assert.equal(collectedMixed.state.pendingAction, null);
+assert.deepEqual(collectedMixed.state.collectedData.mixedDeliveryDraft, {
+    date: collectedDate, slot: "morning"
+});
+const commaChoice = await processCustomerMessage({
+    state: collectedMixed.state, text: "PREPAID,", generate
+});
+assert.equal(commaChoice.action, null);
+assert.equal(commaChoice.state.pendingAction.intent, "PREPAID");
+assert.deepEqual(commaChoice.state.collectedData.followUpDeliveryDraft, {
+    date: collectedDate, slot: "morning"
+});
+const colloquial = await processCustomerMessage({
+    state: commaChoice.state, text: "haaa kro", generate
+});
+assert.equal(colloquial.action.intent, "PREPAID");
+assert.equal(colloquial.action.operationId, commaChoice.state.pendingAction.operationId);
+assert.equal(colloquial.state.collectedData.followUpIntent, "REATTEMPT");
+// The executor will create a fresh delivery confirmation after prepaid succeeds.
+const futureDelivery = setPendingAction({
+    ...fresh, activeIntent: "REATTEMPT"
+}, { intent: "REATTEMPT", payload: { date: collectedDate, slot: "morning" } });
+for (const text of ["ha krdo", "haa bhai krdo", "haaa kro"]) {
+    const ok = await processCustomerMessage({ state: futureDelivery, text, generate });
+    assert.equal(ok.action.intent, "REATTEMPT");
+    assert.equal(ok.action.operationId, futureDelivery.pendingAction.operationId);
+}
+const notAnApproval = await processCustomerMessage({
+    state: futureDelivery, text: "ha krdo aur prepaid kro", generate
+});
+assert.equal(notAnApproval.action, null);
+assert.equal(notAnApproval.state.pendingAction.operationId, futureDelivery.pendingAction.operationId);
+const pendingChoiceComma = await processCustomerMessage({
+    state: first.state, text: "PREPAID FIRST,", generate
+});
+assert.equal(pendingChoiceComma.action, null);
+assert.equal(pendingChoiceComma.state.pendingAction.intent, "PREPAID");
+// No stale date reuse when a date is expired or the current request is ambiguous.
+for (const state of [
+    { ...withDate, collectedData: { ...withDate.collectedData, date: "2020-01-01" } },
+    withDate
+]) {
+    const text = state === withDate
+        ? "next monday subah aur prepaid kro"
+        : "subah kaa krdo aur haa paymernt ko prepaid kro";
+    const uncertain = await processCustomerMessage({ state, text, generate });
+    assert.equal(uncertain.action, null);
+    assert.equal(uncertain.state.pendingAction, null);
+    assert.equal(uncertain.state.collectedData.mixedDeliveryDraft, null);
+}
+console.log("Collected date, punctuation, and exact informal approvals: PASSED");
 console.log("First-message mixed request protection: PASSED");
 console.log("Ambiguous approval blocked until explicit selection: PASSED");
 console.log("Separate delivery and prepaid choices: PASSED");
