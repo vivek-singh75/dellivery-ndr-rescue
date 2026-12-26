@@ -39,6 +39,8 @@ import {
     validateReattempt,
     validateDeliveryDate,
     validateDeliverySlot,
+    getAvailableDeliverySlots,
+    isAllowedAddressCity,
     validateAddress,
     validatePincodeServiceability
 } from "../services/validationService.js";
@@ -1318,6 +1320,30 @@ async function invalidDetails({
 // ==================== CONTROLLED REATTEMPT REPLIES ====================
 
 function getReattemptPrompt(language, type, date = "", slot = "") {
+    if (type === "availableSlots") {
+        let available = [];
+        try { available = getAvailableDeliverySlots(date); } catch {}
+        const labels = {
+            ENGLISH: { morning: "morning", afternoon: "afternoon", evening: "evening" },
+            HINGLISH: { morning: "subah", afternoon: "dopahar", evening: "shaam" },
+            HINDI: { morning: "सुबह", afternoon: "दोपहर", evening: "शाम" },
+            TAMIL: { morning: "காலை", afternoon: "மதியம்", evening: "மாலை" }
+        };
+        const local = labels[language] || labels.ENGLISH;
+        const list = available.map(item => local[item]).join(", ");
+        const replies = available.length ? {
+            ENGLISH: "Available slots for " + date + ": " + list + ". Which do you prefer?",
+            HINGLISH: date + " ke available slots: " + list + ". Kaunsa slot chahiye?",
+            HINDI: date + " के उपलब्ध समय: " + list + "। कौन सा समय चाहिए?",
+            TAMIL: date + " அன்று கிடைக்கும் நேரங்கள்: " + list + ". எது வேண்டும்?"
+        } : {
+            ENGLISH: "No delivery slot is available on that date. Please choose another valid date.",
+            HINGLISH: "Is date par koi delivery slot available nahi hai. Kripya doosri valid date batayein.",
+            HINDI: "इस तारीख पर कोई समय उपलब्ध नहीं है। दूसरी मान्य तारीख चुनें।",
+            TAMIL: "அந்த தேதியில் நேரம் கிடைக்கவில்லை. வேறு செல்லுபடியாகும் தேதியைத் தேர்வு செய்யவும்."
+        };
+        return replies[language] || replies.ENGLISH;
+    }
 
     const slotLabels = {
 
@@ -1643,31 +1669,21 @@ async function handleReattempt({
     }
 
 
-    // Missing slot
-
-    if (!slot) {
-
+    const available = getAvailableDeliverySlots(date);
+    if (!slot || !available.includes(slot)) {
         return createResult({
-
-            state,
-
-            reply: getReattemptPrompt(
-
-                state.language,
-
-                "slot"
-
-            ),
-
+            state: {
+                ...state,
+                collectedData: {
+                    ...state.collectedData,
+                    date: available.length ? date : null,
+                    slot: null
+                }
+            },
+            reply: getReattemptPrompt(state.language, "availableSlots", date),
             usage
-
         });
-
     }
-
-
-    // Both values must be valid before creating pending action
-
     validateReattempt(date, slot);
 
 
@@ -2037,25 +2053,33 @@ async function handleAddress({
             address = collected.address;
 
             invalidPincode = collected.invalidPincode;
-
-
             state = {
-
                 ...state,
-
                 collectedData: {
-
                     ...state.collectedData,
-
-                    address
-
+                    address,
+                    addressInputFailures: 0
                 }
 
             };
 
 
         } catch {
-
+            const failures = (state.collectedData.addressInputFailures || 0) + 1;
+            state = { ...state, collectedData: { ...state.collectedData, addressInputFailures: failures } };
+            if (failures >= 3) {
+                const replies = {
+                    ENGLISH: "I could not collect the address correctly. Our support team will help you.",
+                    HINGLISH: "Address sahi se collect nahi ho pa raha. Hamari support team aapki madad karegi.",
+                    HINDI: "पता सही से दर्ज नहीं हो पा रहा है। हमारी सहायता टीम आपकी मदद करेगी।",
+                    TAMIL: "முகவரியைச் சரியாகப் பதிவு செய்ய முடியவில்லை. உதவி குழு உங்களுக்கு உதவும்."
+                };
+                return createResult({
+                    state: { ...state, status: STATUS.HUMAN_HANDOFF, pendingAction: null },
+                    reply: replies[state.language] || replies.ENGLISH,
+                    usage
+                });
+            }
             const field = getNextAddressField(address) || "line1";
 
 
@@ -2103,8 +2127,20 @@ async function handleAddress({
     }
 
 
+    if (!isAllowedAddressCity(address.city, shipment.address?.city)) {
+        const replies = {
+            ENGLISH: "Address corrections are limited to the city in your current delivery address. Please enter the new house address and landmark in that city.",
+            HINGLISH: "Address sirf current delivery city mein change kar sakte hain. Upar dikhaye gaye address ki city mein naya house address aur landmark batayein.",
+            HINDI: "पता केवल मौजूदा डिलीवरी शहर में बदला जा सकता है। उसी शहर में मकान का नया पता और पहचान स्थल बताएं।",
+            TAMIL: "தற்போதைய டெலிவரி நகரத்திற்குள் மட்டுமே முகவரியை மாற்ற முடியும். அதே நகரத்தில் புதிய வீட்டு முகவரியையும் அடையாளத்தையும் தெரிவிக்கவும்."
+        };
+        return createResult({
+            state: { ...state, collectedData: { ...state.collectedData, address: createAddressState() } },
+            reply: replies[state.language] || replies.ENGLISH,
+            usage
+        });
+    }
     // Ask for missing address fields
-
     const nextField = getNextAddressField(address);
 
 
@@ -2133,10 +2169,7 @@ async function handleAddress({
 
         validateAddress(address);
 
-        await checkServiceability(
-            address.pincode,
-            apiKey
-        );
+        await checkServiceability(address.pincode, apiKey, shipment.address?.city);
 
 
     } catch (error) {
@@ -2668,25 +2701,17 @@ export async function processCustomerMessage({
                             status: STATUS.COLLECTING_DETAILS,
 
                             activeIntent: "REATTEMPT",
-
                             confirmationAttempts: 0,
-
                             collectedData: {
-
                                 ...state.collectedData,
-
-                                date: null
-
+                                date: (() => {
+                                    try { return getAvailableDeliverySlots(approved.payload.date).length ? approved.payload.date : null; }
+                                    catch { return null; }
+                                })(), slot: null
                             }
-
                         },
-
                         reply: getReattemptPrompt(
-
-                            state.language,
-
-                            "invalidDate"
-
+                            state.language, "availableSlots", approved.payload.date
                         ),
 
                         usage

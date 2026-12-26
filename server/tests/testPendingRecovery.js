@@ -327,6 +327,8 @@ try {
     );
 
 
+    date.setUTCDate(date.getUTCDate() + 1);
+
     if (date.getUTCDay() === 0) {
 
         date.setUTCDate(date.getUTCDate() + 1);
@@ -665,7 +667,7 @@ try {
 
 } catch (error) {
 
-    console.error("Test Failed:", error.message);
+    console.error("Test Failed:", error.stack || error.message);
 
     process.exitCode = 1;
 

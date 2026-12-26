@@ -182,7 +182,7 @@ CONFIRMATION RULES:
 DELIVERY RULES:
 - Delivery can be scheduled today or within the next 3 days.
 - No delivery on Sundays.
-- Slots: morning, afternoon, evening.
+- Slots: morning, afternoon, evening. For today, expired slots are unavailable; the backend validates IST cutoff times.
 - Today = dayOffset 0.
 - Tomorrow = dayOffset 1.
 - Day after tomorrow = dayOffset 2.
@@ -203,8 +203,7 @@ ADDRESS UPDATE:
   request confirmation.
 
 PREPAID:
-- Explain that the transport system will handle
-  the payment link.
+- Explain that prepaid conversion is a request. Never promise a payment link has been sent or payment has completed unless confirmed by the transport system.
 - Request confirmation before conversion.
 
 RTO:
@@ -379,6 +378,7 @@ Reason code: ${reasonCode}
 Preferred language: ${language}
 
 Today's date: ${today}
+Current IST time: ${new Intl.DateTimeFormat('en-IN', {timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date())}
 
 Conversation status: ${status}
 

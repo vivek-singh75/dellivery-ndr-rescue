@@ -1,66 +1,51 @@
 import "dotenv/config";
-import mongoose from "mongoose";
 
-import connectDB from "../src/db/connect.js";
+import { getShipment } from "../src/services/tmsClient.js";
 
-import {
-    getShipment
-} from "../src/services/tmsClient.js";
+const awb = process.argv[2]?.trim();
 
-import {
-    getConversationByAwb
-} from "../src/services/conversationService.js";
+async function main() {
 
+    if (!awb) {
 
-try {
+        console.log("Usage: node tests/checkShipment.js <AWB>");
+        return;
 
-    await connectDB();
+    }
 
-    const awb = process.argv[2];
+    if (!process.env.TMS_API_KEY) {
 
-    const apiKey = process.env.TMS_API_KEY;
+        throw new Error("TMS_API_KEY is missing");
 
+    }
 
     const shipment = await getShipment(
         awb,
-        apiKey
+        process.env.TMS_API_KEY
     );
 
+    console.log("\n========== TMS SHIPMENT ==========");
 
-    const conversation = await getConversationByAwb(
-        awb,
-        apiKey
-    );
-
-
-    console.log("========== TMS ==========");
+    console.log("AWB:", awb);
 
     console.log("Shipment Status:", shipment.status);
 
     console.log("Next Attempt:", shipment.next_attempt);
 
+    console.log("Payment Mode:", shipment.payment_mode);
 
-    console.log("\n========== CONVERSATION ==========");
-
-    console.log("Status:", conversation?.status);
-
-    console.log("Write Back:", conversation?.writeBackStatus);
-
-    console.log("Outcome:", conversation?.outcome?.type);
-
-    console.log("Pending Intent:", conversation?.pendingAction?.intent);
-
-    console.log("Collected Date:", conversation?.collectedData?.date);
-
-    console.log("Collected Slot:", conversation?.collectedData?.slot);
-
-
-} catch (error) {
-
-    console.error("Check failed:", error.name);
-
-} finally {
-
-    await mongoose.disconnect();
+    console.log("Opted Out:", shipment.opted_out);
 
 }
+
+main().catch(error => {
+
+    console.error("Error:", error.message);
+
+    console.error("HTTP Status:", error.response?.status);
+
+    console.error("Error Code:", error.code);
+
+    process.exitCode = 1;
+
+});

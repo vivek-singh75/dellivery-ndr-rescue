@@ -6,14 +6,14 @@ const VALID_SLOTS = ["morning", "afternoon", "evening"];
 
 // Indian current date
 
-export function getTodayDate() {
+export function getTodayDate(now = new Date()) {
 
     const parts = new Intl.DateTimeFormat("en-GB", {
         timeZone: "Asia/Kolkata",
         year: "numeric",
         month: "2-digit",
         day: "2-digit"
-    }).formatToParts(new Date());
+    }).formatToParts(now);
 
     const year = parts.find(p => p.type === "year").value;
     const month = parts.find(p => p.type === "month").value;
@@ -25,7 +25,7 @@ export function getTodayDate() {
 
 // Delivery date validation
 
-export function validateDeliveryDate(date) {
+export function validateDeliveryDate(date, now = new Date()) {
 
     if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
         throw new ValidationError("Date must be in YYYY-MM-DD format");
@@ -40,7 +40,7 @@ export function validateDeliveryDate(date) {
         throw new ValidationError("Invalid delivery date");
     }
 
-    const today = new Date(`${getTodayDate()}T00:00:00Z`);
+    const today = new Date(`${getTodayDate(now)}T00:00:00Z`);
 
     const maxDate = new Date(today);
 
@@ -82,11 +82,21 @@ export function validateDeliverySlot(slot) {
 }
 
 
-export function validateReattempt(date, slot) {
-
-    validateDeliveryDate(date);
+// Pilot cutoffs in IST; configurable operational policy can replace these.
+const SLOT_END = { morning: 12, afternoon: 16, evening: 20 };
+export function getAvailableDeliverySlots(date, now = new Date()) {
+    validateDeliveryDate(date, now);
+    if (date !== getTodayDate(now)) return [...VALID_SLOTS];
+    const hour = Number(new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Kolkata", hour: "2-digit", hourCycle: "h23"
+    }).format(now));
+    return VALID_SLOTS.filter(slot => hour < SLOT_END[slot]);
+}
+export function validateReattempt(date, slot, now = new Date()) {
     validateDeliverySlot(slot);
-
+    if (!getAvailableDeliverySlots(date, now).includes(slot)) {
+        throw new ValidationError("Delivery slot has already ended");
+    }
     return true;
 }
 
@@ -159,6 +169,13 @@ export function validatePincode(pincode) {
 }
 
 
+// Conservative same-city pilot policy; switch off only when approved by ops.
+export function isAllowedAddressCity(city, originalCity) {
+    if (process.env.ADDRESS_SAME_CITY_ONLY === "false" || !originalCity || !city) return true;
+    const normalize = value => String(value).normalize("NFKC")
+        .trim().toLocaleLowerCase("en-IN").replace(/\s+/g, " ");
+    return normalize(city) === normalize(originalCity);
+}
 // Complete address validation
 
 export function validateAddress({
@@ -210,7 +227,7 @@ export async function getPincodeServiceability(pincode, apiKey) {
 
 // Pincode serviceability
 
-export async function validatePincodeServiceability(pincode, apiKey) {
+export async function validatePincodeServiceability(pincode, apiKey, expectedCity = null) {
 
     const result = await getPincodeServiceability(
         pincode,
@@ -221,6 +238,10 @@ export async function validatePincodeServiceability(pincode, apiKey) {
         throw new ValidationError("Invalid pincode");
     }
 
+    if (expectedCity && typeof result.city === "string" &&
+        !isAllowedAddressCity(result.city, expectedCity)) {
+        throw new ValidationError("Pincode belongs to a different city");
+    }
     if (result.serviceable === false) {
         throw new ValidationError(
             "Delivery is not available at this pincode"

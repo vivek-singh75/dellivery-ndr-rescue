@@ -205,6 +205,7 @@ export async function updateConversation(
         "optOut",
         "reminderSent",
         "reminderSentAt",
+        "reminderCycleStartedAt",
         "nextReminderAt",
         "outcome",
         "writeBackStatus",

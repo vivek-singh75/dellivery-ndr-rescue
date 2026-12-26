@@ -322,18 +322,56 @@ try {
     console.log("Timeline Tenant Isolation: PASSED");
 
 
+    const resumedAt = futureTime;
+
+    await Conversation.updateOne(
+        { _id: conversation1._id, tenantId: tenant1 },
+        { $set: {
+            status: "ACTIVE",
+            humanTakeover: false,
+            reminderSent: false,
+            reminderSentAt: null,
+            nextReminderAt: null,
+            reminderCycleStartedAt: resumedAt
+        } }
+    );
+
+    const early = await processRemindersOnce({
+        conversationId: conversation1._id,
+        now: resumedAt
+    });
+
+    assert.equal(early.reminded, 0);
+    assert.equal(early.handedOff, 0);
+    assert.equal(
+        await Message.countDocuments({ conversationId: conversation1._id }),
+        1
+    );
+
+    const later = await processRemindersOnce({
+        conversationId: conversation1._id,
+        now: new Date(resumedAt.getTime() + reminderDelay + 1000)
+    });
+
+    assert.equal(later.reminded, 1);
+    assert.equal(
+        await Message.countDocuments({ conversationId: conversation1._id }),
+        2
+    );
+    console.log("AI Resume Fresh Timer: PASSED");
+
     // ==================== FINAL RESULT ====================
 
     console.log("\n========== FINAL RESULT ==========");
 
-    console.log("Total Tests: 7");
+    console.log("Total Tests: 8");
 
     console.log("All Cross-tenant Reminder Tests Passed: true");
 
 
 } catch (error) {
 
-    console.error("Test Failed:", error.message);
+    console.error("Test Failed:", error.stack || error.message);
 
     process.exitCode = 1;
 

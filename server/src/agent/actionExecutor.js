@@ -11,6 +11,8 @@ import {
 import {
     getOperation
 } from "../services/idempotencyService.js";
+import { getShipment } from "../services/tmsClient.js";
+import { isAllowedAddressCity } from "../services/validationService.js";
 
 
 import {
@@ -230,6 +232,28 @@ if (
 
 }
 
+    // Guard new writes; preserve same-key recovery of uncertain earlier writes.
+    if (intent !== "OPT_OUT" &&
+        (!previousOperation || previousOperation.status === "PENDING")) {
+        let currentShipment;
+        try { currentShipment = await getShipment(awb, apiKey); }
+        catch { /* Fail closed if current status cannot be verified. */ }
+        if (!currentShipment || currentShipment.status !== "NDR" || currentShipment.opted_out ||
+            (intent === "ADDRESS_UPDATE" && !isAllowedAddressCity(payload.city, currentShipment.address?.city))) {
+            await updateConversation(conversationId, apiKey, {
+                status: currentShipment?.opted_out ? "OPTED_OUT" : "HUMAN_HANDOFF",
+                optOut: Boolean(currentShipment?.opted_out),
+                humanTakeover: !currentShipment?.opted_out,
+                writeBackStatus: "SKIPPED", pendingAction: null,
+                activeIntent: null, collectedData: {}, nextReminderAt: null
+            });
+            await addTimelineEvent({
+                conversationId, apiKey, type: "HUMAN_HANDOFF",
+                safePayload: { reason: "SHIPMENT_NOT_ELIGIBLE_FOR_WRITE", operationId, intent }
+            });
+            return { success: false, status: "BLOCKED", intent };
+        }
+    }
     // Suppress further outreach immediately for STOP
 
 
@@ -463,9 +487,8 @@ if (
                     ? "HUMAN_HANDOFF"
                     : "EXECUTING",
 
-                writeBackStatus: failed
-                    ? "FAILED"
-                    : "PENDING"
+                humanTakeover: failed,
+                writeBackStatus: failed ? "FAILED" : "PENDING"
 
             }
 
@@ -487,7 +510,8 @@ if (
 
                 status: result.status,
 
-                statusCode: result.statusCode
+                statusCode: result.statusCode,
+                errorCode: result.errorCode
 
             }
 

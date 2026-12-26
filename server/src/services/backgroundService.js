@@ -189,7 +189,7 @@ export async function processRemindersOnce({
 
 
     const conversations = await Conversation.find(filter)
-        .sort({ "metrics.firstContactAt": 1 })
+        .sort({ reminderCycleStartedAt: 1, "metrics.firstContactAt": 1 })
         .limit(100);
 
 
@@ -226,6 +226,13 @@ export async function processRemindersOnce({
 
 
                 if (!current) {
+                    return null;
+                }
+
+                // A resumed AI conversation must receive a fresh waiting period.
+                if (current.reminderCycleStartedAt &&
+                    new Date(current.reminderCycleStartedAt).getTime() >
+                    reminderCutoff.getTime()) {
                     return null;
                 }
 

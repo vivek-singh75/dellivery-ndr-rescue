@@ -2341,6 +2341,20 @@ function CustomerChatSession({ id }) {
                 </div>
 
 
+                {conversation?.deliveryAddress && (
+                    <details style={{background:"#fff", padding:"8px 16px", borderBottom:"1px solid #dce5e1", fontSize:12}}>
+                        <summary style={{cursor:"pointer", fontWeight:600}}>Current delivery address</summary>
+                        <p style={{whiteSpace:"pre-wrap", marginTop:6}}>
+                            {[
+                                conversation.deliveryAddress.line1,
+                                conversation.deliveryAddress.landmark,
+                                conversation.deliveryAddress.city,
+                                conversation.deliveryAddress.pincode
+                            ].filter(Boolean).join(", ")}
+                        </p>
+                    </details>
+                )}
+
                 {/* ================= CHAT BODY ================= */}
 
                 <div className="customer-chat-body">

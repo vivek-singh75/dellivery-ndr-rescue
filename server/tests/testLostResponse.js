@@ -161,6 +161,8 @@ try {
     );
 
 
+    deliveryDate.setUTCDate(deliveryDate.getUTCDate() + 1);
+
     if (deliveryDate.getUTCDay() === 0) {
 
         deliveryDate.setUTCDate(
@@ -256,7 +258,7 @@ try {
 
 } catch (error) {
 
-    console.error("Test Failed:", error.message);
+    console.error("Test Failed:", error.stack || error.message);
 
     process.exitCode = 1;
 

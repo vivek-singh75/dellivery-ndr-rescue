@@ -139,6 +139,7 @@ const ConversationSchema = new mongoose.Schema(
         },
 
         reminderSentAt: Date,
+        reminderCycleStartedAt: Date,
 
         nextReminderAt: Date,
 

@@ -276,7 +276,7 @@ export async function markFailed(key, statusCode) {
 
 // ==================== MARK UNKNOWN ====================
 
-export async function markUnknown(key) {
+export async function markUnknown(key, diagnostic = {}) {
 
     return IdempotencyKey.findOneAndUpdate(
 
@@ -295,7 +295,9 @@ export async function markUnknown(key) {
                 status: "UNKNOWN",
 
                 responseSnapshot: {
-                    success: null
+                    success: null,
+                    statusCode: diagnostic.statusCode,
+                    errorCode: diagnostic.errorCode
                 }
 
             }

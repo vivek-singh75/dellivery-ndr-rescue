@@ -493,6 +493,7 @@ async function saveAgentState({
                 : state.status,
 
 
+            humanTakeover: state.status === STATUS.HUMAN_HANDOFF || conversation.humanTakeover,
             activeIntent: state.activeIntent,
 
             collectedData: state.collectedData,
@@ -828,13 +829,13 @@ export async function startConversation({
 
             address: {
 
-                line1: ndr.address?.line1,
+                line1: shipment.address?.line1 ?? ndr.address?.line1,
 
-                landmark: ndr.address?.landmark,
+                landmark: shipment.address?.landmark ?? ndr.address?.landmark,
 
-                city: ndr.address?.city,
+                city: shipment.address?.city ?? ndr.address?.city,
 
-                pincode: ndr.address?.pincode
+                pincode: shipment.address?.pincode ?? ndr.address?.pincode
 
             }
 
@@ -1019,29 +1020,16 @@ export async function processCustomerMessage({
         );
 
 
-        const shipment =
-
-            conversation.tmsSnapshot?.privateContext || {};
+        let shipment = conversation.tmsSnapshot?.privateContext || {};
 
 
         const stopRequested = isStopRequest(text);
-
-
-        // Don't start another AI action while one is executing.
-
-        if (
-
-            !stopRequested &&
-            conversation.status === STATUS.EXECUTING
-
-        ) {
-
+        if (!stopRequested && ["RESOLVED", "RTO", "CLOSED", "CLOSED_ABUSE", "OPTED_OUT"].includes(conversation.status)) {
             return { messages: [] };
-
         }
 
 
-        // Save incoming message before processing.
+        // Always save incoming messages before checking pending work.
 
         await saveMessage({
 
@@ -1078,11 +1066,9 @@ export async function processCustomerMessage({
                 $set: {
 
                     "metrics.lastInboundAt": new Date()
-
                 }
-
-            }
-
+            },
+            { timestamps: conversation.status !== STATUS.EXECUTING }
         );
 
 
@@ -1097,9 +1083,16 @@ export async function processCustomerMessage({
         });
 
 
+        // Do not start a second action. The customer message is already saved.
+        if (!stopRequested && conversation.status === STATUS.EXECUTING) {
+            const messages = await saveReply({
+                conversation, text: getWriteStatusReply(conversation.language),
+                shipment, state, apiKey
+            });
+            return { messages };
+        }
+
         let result;
-
-
         // STOP must not depend on Gemini.
 
         if (stopRequested) {
@@ -1173,13 +1166,64 @@ export async function processCustomerMessage({
 
             
 
-state.brandConfig = await getBrandConfig(
-
-                conversation.brand
-
-            );
-
-
+            // Read actual shipment state before any new AI instruction.
+            let latestShipment;
+            try {
+                latestShipment = await getShipment(conversation.awb, apiKey);
+            } catch {
+                const unavailable = {
+                    en: "I cannot check your shipment right now. Please try again shortly.",
+                    hinglish: "Abhi shipment ki status check nahi ho pa rahi. Kripya thodi der baad koshish karein.",
+                    hi: "अभी पार्सल की स्थिति जांच नहीं पा रहे हैं। कृपया थोड़ी देर बाद कोशिश करें।",
+                    ta: "இப்போது பார்சலின் நிலையைச் சரிபார்க்க முடியவில்லை. சிறிது நேரம் கழித்து முயற்சி செய்யவும்."
+                };
+                const messages = await saveReply({
+                    conversation, text: unavailable[conversation.language] || unavailable.en,
+                    shipment, state, apiKey
+                });
+                return { messages };
+            }
+            if (latestShipment.opted_out) {
+                await updateConversation(conversationId, apiKey, {
+                    optOut: true, status: "OPTED_OUT", nextReminderAt: null
+                });
+                return { messages: [] };
+            }
+            if (latestShipment.status !== "NDR") {
+                const returned = /RTO|RETURN/i.test(String(latestShipment.status));
+                const replies = {
+                    en: returned ? "Your shipment is in the return process. I cannot reschedule it. Our support team can review it." : "This shipment is no longer eligible for a new automated delivery action. Our support team can review it.",
+                    hinglish: returned ? "Aapka parcel return process mein hai. Main dobara delivery schedule nahi kar sakta. Support team ise check karegi." : "Is shipment par automated delivery action available nahi hai. Support team ise check karegi.",
+                    hi: returned ? "आपका पार्सल वापसी प्रक्रिया में है। मैं दोबारा डिलीवरी निर्धारित नहीं कर सकता। सहायता टीम इसकी जांच करेगी।" : "इस पार्सल पर नया स्वचालित डिलीवरी अनुरोध उपलब्ध नहीं है। सहायता टीम इसकी जांच करेगी।",
+                    ta: returned ? "உங்கள் பார்சல் திருப்பி அனுப்பும் செயல்முறையில் உள்ளது. மீண்டும் டெலிவரி செய்ய முடியாது. உதவி குழு சரிபார்க்கும்." : "இந்த பார்சலுக்கு புதிய தானியங்கி டெலிவரி நடவடிக்கை கிடைக்கவில்லை. உதவி குழு சரிபார்க்கும்."
+                };
+                await updateConversation(conversationId, apiKey, {
+                    status: "HUMAN_HANDOFF", humanTakeover: true,
+                    pendingAction: null, activeIntent: null,
+                    collectedData: {}, nextReminderAt: null
+                });
+                await addTimelineEvent({
+                    conversationId, apiKey, type: "HUMAN_HANDOFF",
+                    safePayload: { reason: "SHIPMENT_NOT_ELIGIBLE", status: latestShipment.status }
+                });
+                return { messages: await saveReply({
+                    conversation, text: replies[conversation.language] || replies.en,
+                    shipment, state: null, apiKey
+                }) };
+            }
+            if (latestShipment.address) {
+                const currentAddress = {
+                    line1: latestShipment.address.line1 ?? shipment.address?.line1,
+                    landmark: latestShipment.address.landmark ?? shipment.address?.landmark,
+                    city: latestShipment.address.city ?? shipment.address?.city,
+                    pincode: latestShipment.address.pincode ?? shipment.address?.pincode
+                };
+                shipment = { ...shipment, address: currentAddress };
+                await Conversation.updateOne({
+                    _id: conversation._id, tenantId: getTenantId(apiKey)
+                }, { $set: { "tmsSnapshot.privateContext.address": currentAddress } }, { timestamps: false });
+            }
+            state.brandConfig = await getBrandConfig(conversation.brand);
             result = await processAgent({
 
                 state,
@@ -1292,8 +1336,10 @@ state.brandConfig = await getBrandConfig(
 
 
         let reply = null;
-
-
+        if (result.action.intent !== "OPT_OUT" &&
+            (await getConversationById(conversationId, apiKey))?.optOut) {
+            return { messages: [] };
+        }
         // STOP suppresses future outreach even if TMS fails.
 
         if (result.action.intent === "OPT_OUT") {

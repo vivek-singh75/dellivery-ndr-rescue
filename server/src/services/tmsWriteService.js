@@ -5,8 +5,8 @@ import {
     updateAddress,
     switchToPrepaid,
     confirmRto,
-    optOut
-
+    optOut,
+    getShipment
 } from "./tmsClient.js";
 
 
@@ -44,8 +44,8 @@ export async function executeWriteOperation({
     endpoint,
     payload = {},
     validate,
-    execute
-
+    execute,
+    reconcile
 }) {
 
     // STEP 1: Get persistent idempotency key
@@ -183,19 +183,26 @@ export async function executeWriteOperation({
     } catch (error) {
 
         const statusCode = error.response?.status;
+        const errorCode = typeof error.code === "string" &&
+            /^[A-Z0-9_]{1,50}$/.test(error.code) ? error.code : undefined;
 
-
-        // Preserve uncertainty because an earlier
-        // TMS attempt may already have succeeded.
-
-        await markUnknown(operation.key);
+        // Confirm the postcondition via a separate GET, never assume success.
+        if (typeof reconcile === "function") {
+            try {
+                if (await reconcile()) {
+                    await markCompleted(operation.key);
+                    return { success: true, status: "COMPLETED", reconciled: true };
+                }
+            } catch { /* Still uncertain. */ }
+        }
+        await markUnknown(operation.key, { statusCode, errorCode });
 
         return {
 
             success: false,
             status: "UNKNOWN",
             statusCode,
-
+            errorCode,
             message:
                 error instanceof ValidationError
                     ? error.message
@@ -361,6 +368,12 @@ export async function safeSwitchToPrepaid({
             mode: "prepaid"
         },
 
+        reconcile: async () => {
+            const current = await getShipment(awb, apiKey);
+            return ["PREPAID", "PREPAID_PENDING"].includes(
+                String(current.payment_mode || "").toUpperCase()
+            );
+        },
         execute: (key) => switchToPrepaid(
 
             awb,

@@ -431,8 +431,17 @@ async function getDetails(conversation, isOperator = false) {
     } else {
 
         delete result.timeline;
-
-
+        const address = conversation.outcome?.type === "ADDRESS_UPDATE" && conversation.writeBackStatus === "SYNCED"
+            ? conversation.outcome
+            : conversation.tmsSnapshot?.privateContext?.address;
+        if (address) {
+            result.deliveryAddress = {
+                line1: address.line1,
+                landmark: address.landmark,
+                city: address.city,
+                pincode: address.pincode
+            };
+        }
         // Only authorized customer responses
         // can display the pending corrected address.
 
@@ -780,6 +789,14 @@ async function changeOwner(req, res, owner) {
 
         const humanTakeover = owner === "human";
 
+        if (current.pendingAction?.operationId &&
+            current.writeBackStatus === "PENDING" &&
+            current.status === "HUMAN_HANDOFF") {
+            return res.status(409).json({
+                message: "An earlier TMS write is uncertain. Reconcile it before transferring ownership."
+            });
+        }
+
 
         const updated = await updateConversation(
 
@@ -801,19 +818,16 @@ async function changeOwner(req, res, owner) {
 
                 collectedData: {},
 
-                confirmationAttempts: 0
-
+                confirmationAttempts: 0,
+                reminderSent: false,
+                reminderSentAt: null,
+                nextReminderAt: null,
+                ...(!humanTakeover ? { reminderCycleStartedAt: new Date() } : {})
             }
-
         );
-
-
         await addTimelineEvent({
-
             conversationId: current._id,
-
             apiKey,
-
             type: humanTakeover
 
                 ? "HUMAN_TAKEOVER"
